@@ -1,0 +1,1559 @@
+-- MoneX Fly | StarterPlayerScripts > LocalScript
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local Lighting = game:GetService("Lighting")
+local HapticService = game:GetService("HapticService")
+
+local player = Players.LocalPlayer
+
+local state = {
+	flying = false, speed = 120, fire = true, cinema = true, shake = true,
+	panel = true, nav = false, roll = 0, rollTime = 0, boost = false,
+	touchUp = false, touchDown = false, touchBoost = false,
+	mode = "hero", -- "hero", "rocket" or "iron"
+}
+local rig = nil -- objects that belong to the current character
+
+----------------------------------------------------------------- AUDIO
+local audioFolder = Instance.new("Folder")
+audioFolder.Name = "MoneXAudio"
+audioFolder.Parent = script
+local output = Instance.new("AudioDeviceOutput")
+output.Player = player
+output.Parent = audioFolder
+local master = Instance.new("AudioFader")
+master.Volume = 1
+master.Parent = audioFolder
+local masterWire = Instance.new("Wire")
+masterWire.SourceInstance, masterWire.TargetInstance, masterWire.Parent = master, output, audioFolder
+
+local function newAudio(name, asset, volume, looping)
+	local a = Instance.new("AudioPlayer")
+	a.Name, a.Asset, a.Volume, a.Looping = name, asset, volume, looping
+	a.Parent = audioFolder
+	local w = Instance.new("Wire")
+	w.SourceInstance, w.TargetInstance, w.Parent = a, master, a
+	return a
+end
+
+local sfx = {
+	rumble = newAudio("Rumble", "rbxassetid://9112823552", 0, true),
+	crackle = newAudio("Crackle", "rbxassetid://2787093357", 0, true),
+	wind = newAudio("Wind", "rbxasset://sounds/action_falling.ogg", 0, true),
+	whoosh = newAudio("Whoosh", "rbxassetid://9119380378", 0.8, false),
+	click = newAudio("Click", "rbxasset://sounds/clickfast.wav", 0.6, false),
+	engine = newAudio("RocketRoar", "rbxassetid://9113224606", 0, true),
+	burn = newAudio("RocketBurn", "rbxassetid://9114428560", 0, true),
+	ignite = newAudio("RocketIgnite", "rbxassetid://9118577981", 1, false),
+}
+local function playOnce(a, pitch)
+	a.PlaybackSpeed = pitch or 1
+	a.TimePosition = 0
+	a:Play()
+end
+
+----------------------------------------------------------------- HAPTICS
+local pulse = 0
+local function motor(large, small)
+	pcall(function()
+		HapticService:SetMotor(Enum.UserInputType.Gamepad1, Enum.VibrationMotor.Large, math.clamp(large, 0, 1))
+		HapticService:SetMotor(Enum.UserInputType.Gamepad1, Enum.VibrationMotor.Small, math.clamp(small, 0, 1))
+	end)
+end
+local function kick(strength)
+	pulse = math.max(pulse, strength)
+end
+
+----------------------------------------------------------------- INPUT (Input Action System)
+local K = Enum.KeyCode
+local inputFolder = Instance.new("Folder")
+inputFolder.Name = "MoneXInput"
+inputFolder.Parent = player
+
+local function context(name, priority, sink, enabled)
+	local c = Instance.new("InputContext")
+	c.Name, c.Priority, c.Sink, c.Enabled = name, priority, sink, enabled
+	c.Parent = inputFolder
+	return c
+end
+local function action(ctx, name, kind, ...)
+	local a = Instance.new("InputAction")
+	a.Name, a.Type = name, kind
+	for _, props in {...} do
+		local b = Instance.new("InputBinding")
+		for p, v in props do
+			b[p] = v
+		end
+		b.Parent = a
+	end
+	a.Parent = ctx
+	return a
+end
+
+local BOOL, AXIS = Enum.InputActionType.Bool, Enum.InputActionType.Direction1D
+local globalCtx = context("Global", 1090, false, true)
+local flyCtx = context("Flight", 1100, true, false)
+local navCtx = context("PanelNav", 1200, false, false)
+
+local aToggle = action(globalCtx, "Toggle", BOOL, {KeyCode = K.F}, {KeyCode = K.ButtonY})
+local aPanel = action(globalCtx, "Panel", BOOL, {KeyCode = K.M}, {KeyCode = K.DPadLeft})
+local aFocus = action(globalCtx, "Focus", BOOL, {KeyCode = K.ButtonX})
+local aBack = action(navCtx, "Back", BOOL, {KeyCode = K.ButtonB}, {KeyCode = K.ButtonX})
+
+local aMove = action(flyCtx, "Move", Enum.InputActionType.Direction2D,
+	{Up = K.W, Down = K.S, Left = K.A, Right = K.D}, {KeyCode = K.Thumbstick1})
+local aVertical = action(flyCtx, "Vertical", AXIS,
+	{Up = K.Space, Down = K.LeftControl}, {Up = K.ButtonA, Down = K.ButtonB})
+local aBoost = action(flyCtx, "Boost", BOOL, {KeyCode = K.LeftShift}, {KeyCode = K.ButtonR2})
+local aBrake = action(flyCtx, "Brake", BOOL, {KeyCode = K.Q}, {KeyCode = K.ButtonL2})
+local aSpeed = action(flyCtx, "Speed", AXIS,
+	{Up = K.Equals, Down = K.Minus}, {Up = K.DPadUp, Down = K.DPadDown})
+local aRoll = action(flyCtx, "Roll", BOOL, {KeyCode = K.R}, {KeyCode = K.ButtonR1})
+local aCinema = action(flyCtx, "Cinema", BOOL, {KeyCode = K.C}, {KeyCode = K.ButtonL1})
+local aFire = action(flyCtx, "Fire", BOOL, {KeyCode = K.V}, {KeyCode = K.DPadRight})
+local aMode = action(globalCtx, "Mode", BOOL, {KeyCode = K.T}, {KeyCode = K.ButtonR3})
+
+----------------------------------------------------------------- UI (dark smoky glass)
+local WHITE = Color3.new(1, 1, 1)
+local SMOKE = Color3.fromRGB(28, 30, 36)
+local function make(class, props, parent)
+	local o = Instance.new(class)
+	for p, v in props do
+		o[p] = v
+	end
+	o.Parent = parent
+	return o
+end
+local function glass(obj, radius, transparency)
+	obj.BackgroundColor3 = SMOKE
+	obj.BackgroundTransparency = transparency
+	obj.BorderSizePixel = 0
+	make("UICorner", {CornerRadius = radius}, obj)
+	make("UIStroke", {Color = WHITE, Transparency = 0.78, Thickness = 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, obj)
+	make("UIGradient", {Rotation = 70, Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, WHITE),
+		ColorSequenceKeypoint.new(0.45, Color3.fromRGB(165, 170, 182)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(125, 128, 140)),
+	})}, obj)
+end
+
+local gui = make("ScreenGui", {Name = "MoneXFlyGui", ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 20}, player:WaitForChild("PlayerGui"))
+
+local function label(parent, text, size, pos, textSize, font)
+	return make("TextLabel", {BackgroundTransparency = 1, Text = text, Size = size, Position = pos,
+		TextColor3 = WHITE, TextSize = textSize, Font = font or Enum.Font.GothamMedium}, parent)
+end
+local function button(parent, text, size, pos, radius, onClick)
+	local b = make("TextButton", {Text = text, Size = size, Position = pos, TextColor3 = WHITE,
+		TextSize = 14, Font = Enum.Font.GothamBold, AutoButtonColor = false}, parent)
+	glass(b, radius or UDim.new(0, 12), 0.5)
+	local scale = make("UIScale", {}, b)
+	local function zoom(v)
+		TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Back), {Scale = v}):Play()
+	end
+	b.MouseEnter:Connect(function() zoom(1.05) end)
+	b.MouseLeave:Connect(function() zoom(1) end)
+	b.SelectionGained:Connect(function() zoom(1.1) end)
+	b.SelectionLost:Connect(function() zoom(1) end)
+	if onClick then
+		b.Activated:Connect(function()
+			playOnce(sfx.click)
+			kick(0.25)
+			onClick()
+		end)
+	end
+	return b
+end
+
+local panel = make("Frame", {Size = UDim2.fromOffset(290, 556), AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -18, 0.5, 0)}, gui)
+glass(panel, UDim.new(0, 26), 0.42)
+local panelScale = make("UIScale", {}, panel)
+local gloss = make("Frame", {Size = UDim2.new(1, -36, 0, 1), Position = UDim2.fromOffset(18, 2),
+	BackgroundColor3 = WHITE, BackgroundTransparency = 0.55, BorderSizePixel = 0}, panel)
+make("UIGradient", {Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1)})}, gloss)
+
+label(panel, "MoneX Fly", UDim2.new(1, 0, 0, 30), UDim2.fromOffset(0, 12), 22, Enum.Font.GothamBlack)
+local status = label(panel, "GROUNDED", UDim2.new(1, 0, 0, 16), UDim2.fromOffset(0, 42), 11)
+status.TextTransparency = 0.3
+local speedText = label(panel, "", UDim2.new(1, -30, 0, 46), UDim2.fromOffset(15, 62), 40, Enum.Font.GothamBlack)
+speedText.TextScaled = true
+label(panel, "studs / sec", UDim2.new(1, 0, 0, 14), UDim2.fromOffset(0, 108), 11).TextTransparency = 0.4
+
+local box = make("TextBox", {Size = UDim2.new(1, -30, 0, 34), Position = UDim2.fromOffset(15, 130),
+	Text = "", PlaceholderText = "Type any speed, then Enter", TextColor3 = WHITE,
+	PlaceholderColor3 = Color3.fromRGB(190, 193, 200), TextSize = 13, Font = Enum.Font.GothamMedium,
+	ClearTextOnFocus = true}, panel)
+glass(box, UDim.new(0, 12), 0.55)
+
+local function setSpeed(v)
+	if type(v) ~= "number" or v ~= v or v == math.huge then return end -- reject NaN / infinity
+	state.speed = math.max(1, math.floor(v + 0.5))
+	speedText.Text = tostring(state.speed)
+end
+box.FocusLost:Connect(function()
+	local n = tonumber(box.Text)
+	if n then setSpeed(n) end
+	box.Text = ""
+end)
+setSpeed(state.speed)
+
+local function cell(col, row, cols)
+	local w = (260 - (cols - 1) * 8) / cols
+	return UDim2.fromOffset(w, 34), UDim2.fromOffset(15 + col * (w + 8), 172 + row * 42)
+end
+local function gridButton(text, col, row, cols, fn)
+	local s, p = cell(col, row, cols)
+	return button(panel, text, s, p, nil, fn)
+end
+local firstButton = gridButton("-50", 0, 0, 4, function() setSpeed(state.speed - 50) end)
+gridButton("+50", 1, 0, 4, function() setSpeed(state.speed + 50) end)
+gridButton("÷2", 2, 0, 4, function() setSpeed(state.speed / 2) end)
+gridButton("×2", 3, 0, 4, function() setSpeed(state.speed * 2) end)
+for i, v in {100, 300, 1000, 5000} do
+	gridButton(tostring(v), i - 1, 1, 4, function() setSpeed(v) end)
+end
+
+local toggleFlight -- defined below
+local flyButton = gridButton("START FLIGHT", 0, 2, 1, function() toggleFlight() end)
+local function switch(name, key, col)
+	local b
+	local function refresh()
+		b.Text = name .. (state[key] and " ●" or " ○")
+	end
+	b = gridButton("", col, 3, 3, function()
+		state[key] = not state[key]
+		refresh()
+	end)
+	refresh()
+	return refresh
+end
+local refreshFire = switch("Fire", "fire", 0)
+local refreshCinema = switch("Cinema", "cinema", 1)
+switch("Shake", "shake", 2)
+
+local setMode -- defined below
+local heroButton = gridButton("", 0, 4, 3, function() setMode("hero") end)
+local rocketButton = gridButton("", 1, 4, 3, function() setMode("rocket") end)
+local ironButton = gridButton("", 2, 4, 3, function() setMode("iron") end)
+ironButton.Name = "IronButton"
+heroButton.Name, rocketButton.Name, flyButton.Name = "HeroButton", "RocketButton", "FlyButton"
+
+local modeButtons = {hero = heroButton, rocket = rocketButton, iron = ironButton}
+for _, key in {"wings", "storm", "board"} do
+	modeButtons[key] = gridButton("", 0, 4, 3, function() setMode(key) end)
+	modeButtons[key].Name = key:sub(1, 1):upper() .. key:sub(2) .. "Button"
+end
+
+-- little drawings built from frames: {x, y, width, height, rotation, colour, round}
+local C = Color3.fromRGB
+local skin, red, blue, gold = C(255, 205, 165), C(225, 45, 50), C(45, 110, 235), C(255, 200, 50)
+local white, steel, orange, cyan, pink = C(245, 248, 255), C(180, 188, 202), C(255, 135, 25), C(40, 225, 255), C(255, 70, 200)
+local art = {
+	hero = { -- caped flyer
+		{27, 27, 26, 13, -28, red}, {36, 21, 22, 10, -32, blue}, {50, 13, 10, 10, 0, skin, 1}, {57, 8, 12, 5, -32, skin, 1},
+		{23, 31, 14, 6, -28, blue}, {13, 37, 10, 6, -28, red}},
+	rocket = {
+		{36, 19, 14, 26, 35, steel}, {44, 8, 14, 14, 0, red, 1}, {34, 22, 15, 6, 35, red}, {23, 26, 6, 13, 10, red},
+		{37, 36, 6, 13, 65, red}, {24, 35, 10, 16, 35, orange, 1}, {19, 41, 6, 9, 35, gold, 1}},
+	iron = { -- armoured boot with flame
+		{30, 12, 15, 22, 0, red}, {30, 3, 19, 5, 0, gold}, {36, 25, 27, 11, 0, red}, {47, 26, 9, 9, 0, gold, 1},
+		{35, 32, 31, 4, 0, steel}, {28, 40, 11, 14, 0, orange, 1}, {28, 38, 6, 8, 0, white, 1}, {43, 38, 7, 9, 0, orange, 1}},
+	wings = {
+		{19, 15, 30, 7, 24, white, 1}, {19, 23, 26, 7, 12, white, 1}, {22, 30, 19, 6, -2, white, 1},
+		{51, 15, 30, 7, -24, white, 1}, {51, 23, 26, 7, -12, white, 1}, {48, 30, 19, 6, 2, white, 1},
+		{35, 27, 8, 22, 0, gold, 1}, {35, 9, 10, 10, 0, skin, 1}},
+	storm = {
+		{41, 11, 11, 23, 32, gold}, {34, 21, 22, 8, -8, gold}, {30, 32, 9, 23, 32, gold}, {16, 12, 7, 7, 45, cyan},
+		{56, 33, 7, 7, 45, cyan}, {54, 10, 4, 4, 45, white}},
+	board = {
+		{35, 31, 48, 9, -8, cyan, 1}, {35, 29, 42, 5, -8, C(35, 38, 52), 1}, {22, 40, 9, 6, -8, pink, 1},
+		{47, 37, 9, 6, -8, pink, 1}, {37, 17, 8, 17, 12, pink, 1}, {39, 6, 9, 9, 0, skin, 1}, {30, 15, 17, 4, 18, pink, 1},
+		{48, 16, 15, 4, -22, pink, 1}},
+}
+local outlines = {}
+local order = {"hero", "rocket", "iron", "wings", "storm", "board"}
+for i, key in order do
+	local b = modeButtons[key]
+	b.Size = UDim2.fromOffset(81, 54)
+	b.Position = UDim2.fromOffset(15 + (i - 1) % 3 * 89, 340 + math.floor((i - 1) / 3) * 60)
+	local canvas = make("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(70, 46),
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5)}, b)
+	for _, s in art[key] do
+		local shape = make("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(s[1], s[2]),
+			Size = UDim2.fromOffset(s[3], s[4]), Rotation = s[5], BackgroundColor3 = s[6], BorderSizePixel = 0}, canvas)
+		make("UICorner", {CornerRadius = s[7] and UDim.new(1, 0) or UDim.new(0, 2)}, shape)
+	end
+	outlines[key] = b:FindFirstChildOfClass("UIStroke")
+end
+
+local function refreshMode()
+	for key, stroke in outlines do
+		local on = state.mode == key
+		stroke.Color = on and gold or Color3.new(1, 1, 1)
+		stroke.Thickness = on and 3 or 1
+		stroke.Transparency = on and 0 or 0.78
+		modeButtons[key].BackgroundTransparency = on and 0.2 or 0.55
+	end
+end
+refreshMode()
+
+local help = label(panel, "", UDim2.new(1, -24, 0, 46), UDim2.fromOffset(12, 502), 10)
+help.TextWrapped, help.TextTransparency = true, 0.35
+
+local volume, muted = 100, false
+local soundButton
+local function refreshSound()
+	master.Volume = muted and 0 or volume / 100
+	soundButton.Text = muted and "Sound OFF" or ("Sound " .. volume .. "%")
+end
+local function changeVolume(step)
+	volume, muted = math.clamp(volume + step, 0, 200), false
+	refreshSound()
+end
+gridButton("Vol −", 0, 5, 3, function() changeVolume(-10) end).Name = "VolumeDown"
+soundButton = gridButton("", 1, 5, 3, function() muted = not muted; refreshSound() end)
+soundButton.Name = "SoundButton"
+soundButton.TextSize = 11
+gridButton("Vol +", 2, 5, 3, function() changeVolume(10) end).Name = "VolumeUp"
+for _, name in {"VolumeDown", "SoundButton", "VolumeUp"} do
+	local b = panel:FindFirstChild(name)
+	b.Position = UDim2.fromOffset(b.Position.X.Offset, 462)
+end
+refreshSound()
+
+local function circle(text, pos)
+	local b = button(gui, text, UDim2.fromOffset(58, 58), pos, UDim.new(1, 0))
+	b.Selectable = false
+	return b
+end
+local fabFly = circle("FLY", UDim2.new(0, 18, 0.5, -66))
+local fabMenu = circle("≡", UDim2.new(0, 18, 0.5, 2))
+fabMenu.TextSize = 24
+local touchButtons = {
+	circle("▲", UDim2.new(1, -150, 1, -230)),
+	circle("▼", UDim2.new(1, -82, 1, -230)),
+	circle("»", UDim2.new(1, -218, 1, -230)),
+}
+for i, key in {"touchUp", "touchDown", "touchBoost"} do
+	local b = touchButtons[i]
+	b.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			state[key] = true
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then state[key] = false end
+			end)
+		end
+	end)
+end
+
+local bars = {}
+for i = 1, 2 do
+	bars[i] = make("Frame", {Size = UDim2.new(1, 0, 0, 0), AnchorPoint = Vector2.new(0, i - 1),
+		Position = UDim2.fromScale(0, i - 1), BackgroundColor3 = SMOKE, BackgroundTransparency = 0.35,
+		BorderSizePixel = 0, ZIndex = 0}, gui)
+end
+
+local blur = make("BlurEffect", {Name = "MoneXBlur", Size = 0}, Lighting)
+local grade = make("ColorCorrectionEffect", {Name = "MoneXGrade"}, Lighting)
+
+local function setPanel(open)
+	state.panel = open
+	panel.Visible = open
+	-- Roblox cannot blur only behind a frame, so the world is softly blurred while the panel is open
+	TweenService:Create(blur, TweenInfo.new(0.35), {Size = (open and not state.flying) and 10 or 0}):Play()
+end
+local function setNav(on)
+	state.nav = on
+	if on then setPanel(true) end
+	navCtx.Enabled = on
+	globalCtx.Enabled = not on
+	flyCtx.Enabled = state.flying and not on
+	GuiService.SelectedObject = on and firstButton or nil
+end
+
+local function refreshDevice()
+	local device = UserInputService.PreferredInput
+	for _, b in touchButtons do
+		b.Visible = state.flying and device == Enum.PreferredInput.Touch
+	end
+	if device == Enum.PreferredInput.Gamepad then
+		help.Text = "Y fly · R2 boost · L2 brake · A/B up/down · D-pad ↑↓ speed · → fire · ← panel · X menu · R1 roll · L1 cinema · R3 mode"
+	elseif device == Enum.PreferredInput.Touch then
+		help.Text = "Stick to move · ▲▼ height · » boost"
+	else
+		help.Text = "F fly · Shift boost · Q brake · Space/Ctrl up/down · +/- speed · V fire · M panel · R roll · C cinema · T mode"
+	end
+end
+UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(refreshDevice)
+
+----------------------------------------------------------------- VFX
+local function seq(a, b, c)
+	return NumberSequence.new({NumberSequenceKeypoint.new(0, a), NumberSequenceKeypoint.new(0.4, b), NumberSequenceKeypoint.new(1, c)})
+end
+local function buildFire(part, offset, list)
+	local at = make("Attachment", {Name = "MoneXFireAt", Position = offset}, part)
+	table.insert(list.objects, at)
+	local function emitter(props, rate)
+		props.Enabled, props.Rate = false, 0
+		props.EmissionDirection = Enum.NormalId.Bottom
+		local e = make("ParticleEmitter", props, at)
+		table.insert(list.emitters, {e = e, rate = rate})
+	end
+	emitter({Texture = "rbxasset://textures/particles/fire_main.dds", LightEmission = 0.6,
+		Color = ColorSequence.new({ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 245, 180)),
+			ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 135, 20)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(170, 25, 0))}),
+		Size = seq(1, 0.75, 0), Transparency = seq(0.1, 0.35, 1), Lifetime = NumberRange.new(0.18, 0.4),
+		Speed = NumberRange.new(6, 12), SpreadAngle = Vector2.new(9, 9), Rotation = NumberRange.new(0, 360)}, 60)
+	emitter({Texture = "rbxasset://textures/particles/smoke_main.dds", Color = ColorSequence.new(Color3.fromRGB(70, 70, 75)),
+		Size = seq(0.5, 1.6, 2.6), Transparency = seq(0.75, 0.85, 1), Lifetime = NumberRange.new(0.6, 1.1),
+		Speed = NumberRange.new(3, 6), SpreadAngle = Vector2.new(20, 20)}, 14)
+	emitter({Texture = "rbxasset://textures/particles/sparkles_main.dds", LightEmission = 1,
+		Color = ColorSequence.new(Color3.fromRGB(255, 190, 70)), Size = seq(0.25, 0.18, 0),
+		Lifetime = NumberRange.new(0.4, 0.8), Speed = NumberRange.new(8, 18), SpreadAngle = Vector2.new(35, 35)}, 18)
+	local at2 = make("Attachment", {Position = offset + Vector3.new(0.45, 0, 0)}, part)
+	table.insert(list.objects, at2)
+	local trail = make("Trail", {Attachment0 = at, Attachment1 = at2, Lifetime = 0.35, LightEmission = 1, Enabled = false,
+		Color = ColorSequence.new(Color3.fromRGB(255, 160, 40), Color3.fromRGB(255, 40, 0)),
+		Transparency = NumberSequence.new(0.35, 1)}, at)
+	table.insert(list.trails, trail)
+end
+
+----------------------------------------------------------------- JET FIRE (beam core -> flame -> smoke -> hot air)
+local TEX = "rbxasset://textures/particles/"
+local UP = CFrame.Angles(0, 0, math.rad(90)) -- lays a cylinder's X axis along Y
+
+local function colors(...)
+	local c, keys = {...}, {}
+	for i, v in c do keys[i] = ColorSequenceKeypoint.new((i - 1) / (#c - 1), v) end
+	return ColorSequence.new(keys)
+end
+local rgb = Color3.fromRGB
+
+local function jet(part, cf, list, scale)
+	local at = make("Attachment", {CFrame = cf}, part)
+	table.insert(list.objects, at)
+	local function beam(len, w0, w1, color, a0)
+		local tip = make("Attachment", {CFrame = cf * CFrame.new(0, -len, 0)}, part)
+		local b = make("Beam", {Attachment0 = at, Attachment1 = tip, FaceCamera = true, Segments = 12, Color = color,
+			Width0 = w0, Width1 = w1, LightEmission = 1, LightInfluence = 0, Brightness = 5, Enabled = false,
+			Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, a0), NumberSequenceKeypoint.new(0.6, 0.6),
+				NumberSequenceKeypoint.new(1, 1)})}, part)
+		table.insert(list.objects, b)
+		table.insert(list.objects, tip)
+		table.insert(list.beams, {b = b, tip = tip, cf = cf, len = len, w0 = w0, w1 = w1})
+	end
+	beam(1.1 * scale, 0.42 * scale, 0.05, colors(rgb(255, 255, 255), rgb(130, 200, 255), rgb(60, 90, 255)), 0)
+	beam(2.6 * scale, 0.6 * scale, 0.15 * scale, colors(rgb(255, 240, 190), rgb(255, 140, 30), rgb(200, 40, 0)), 0.25)
+
+	local function emit(rate, life, speed, props)
+		props.Rate, props.Enabled, props.LightInfluence = 0, false, props.LightInfluence or 0
+		props.EmissionDirection = Enum.NormalId.Bottom
+		props.Lifetime = NumberRange.new(life * 0.6, life)
+		props.Speed = NumberRange.new(speed * 0.75, speed)
+		props.Rotation, props.RotSpeed = NumberRange.new(0, 360), NumberRange.new(-120, 120)
+		local e = make("ParticleEmitter", props, at)
+		table.insert(list.flames, {e = e, rate = rate, life = life})
+	end
+	emit(70, 0.09, 16 * scale, {Texture = TEX .. "fire_main.dds", LightEmission = 1, Brightness = 5, LockedToPart = true,
+		Color = colors(rgb(255, 255, 255), rgb(255, 235, 160)), Size = seq(0.45 * scale, 0.35 * scale, 0),
+		Transparency = seq(0, 0.2, 1), SpreadAngle = Vector2.new(3, 3)})
+	emit(65, 0.36, 22 * scale, {Texture = TEX .. "fire_main.dds", LightEmission = 0.8, Brightness = 3, Drag = 3,
+		Acceleration = Vector3.new(0, 9, 0), Color = colors(rgb(255, 230, 130), rgb(255, 120, 15), rgb(190, 35, 0), rgb(60, 45, 40)),
+		Size = seq(0.45 * scale, 0.95 * scale, 0.3 * scale), Transparency = seq(0.1, 0.45, 1), SpreadAngle = Vector2.new(8, 8)})
+	emit(25, 0.7, 26 * scale, {Texture = TEX .. "sparkles_main.dds", LightEmission = 1, Brightness = 5, Drag = 1.5,
+		Acceleration = Vector3.new(0, -35, 0), Orientation = Enum.ParticleOrientation.VelocityParallel,
+		Squash = NumberSequence.new(1.6), Color = colors(rgb(255, 240, 180), rgb(255, 90, 0)),
+		Size = seq(0.16, 0.1, 0), Transparency = seq(0, 0.2, 1), SpreadAngle = Vector2.new(22, 22)})
+	if scale < 0.8 then return end
+	emit(18, 1.8, 14, {Texture = TEX .. "smoke_main.dds", LightInfluence = 1, Drag = 2.5, WindAffectsDrag = true,
+		Acceleration = Vector3.new(0, 3, 0), Color = colors(rgb(90, 80, 75), rgb(140, 140, 145), rgb(200, 205, 210)),
+		Size = seq(0.6, 2.4 * scale, 5 * scale), Transparency = seq(0.72, 0.86, 1), SpreadAngle = Vector2.new(12, 12)})
+	emit(16, 0.9, 30, {Texture = TEX .. "smoke_main.dds", LightInfluence = 1, Drag = 4, WindAffectsDrag = true,
+		Color = colors(rgb(255, 255, 255), rgb(225, 235, 245)), Size = seq(0.5, 2 * scale, 4.5 * scale),
+		Transparency = seq(0.9, 0.95, 1), SpreadAngle = Vector2.new(10, 10)})
+end
+
+----------------------------------------------------------------- ARMOUR BUILDER (every model is made from code)
+local RED, GOLD, DARK = rgb(128, 14, 20), rgb(212, 160, 52), rgb(34, 36, 42)
+local CHROME, GLOW = rgb(196, 202, 212), rgb(180, 235, 255)
+
+local function builder(model, list, start)
+	-- shape: "ball" = stretched ellipsoid, "tube" = oval cylinder along X
+	return function(limb, size, offset, color, shape, material, from)
+		local p = Instance.new("Part")
+		p.Size, p.Color, p.Material = size, color, material or Enum.Material.Metal
+		p.Reflectance = material and 0 or (color == CHROME and 0.35 or color == DARK and 0.05 or 0.18)
+		p.CanCollide, p.CanQuery, p.CanTouch, p.Massless = false, false, false, true
+		p.CastShadow = size.Magnitude > 0.5
+		if shape then
+			make("SpecialMesh", {MeshType = shape == "ball" and Enum.MeshType.Sphere or Enum.MeshType.Cylinder}, p)
+		end
+		p.CFrame = limb.CFrame * offset
+		p.Parent = model
+		local begin = CFrame.new(from or start) * offset
+		local weld = make("Weld", {Part0 = limb, Part1 = p, C0 = begin}, p)
+		table.insert(list.docks, {weld = weld, final = offset})
+		return p, weld
+	end
+end
+
+-- a ring of petals that flares open with engine power
+local function nozzle(add, limb, center, radius, count, length, list)
+	add(limb, Vector3.new(0.16, radius * 2.3, radius * 2.3), center * UP, DARK, "tube")
+	add(limb, Vector3.new(0.07, radius * 2.5, radius * 2.5), center * CFrame.new(0, 0.05, 0) * UP, CHROME, "tube")
+	add(limb, Vector3.new(0.05, radius * 1.5, radius * 1.5), center * CFrame.new(0, -0.1, 0) * UP, rgb(255, 170, 80), "tube", Enum.Material.Neon)
+	for i = 1, count do
+		local function place(flare)
+			return center * CFrame.Angles(0, i / count * math.pi * 2, 0) * CFrame.new(0, -0.06, radius)
+				* CFrame.Angles(-flare, 0, 0) * CFrame.new(0, -length / 2, 0)
+		end
+		local _, weld = add(limb, Vector3.new(radius * 5 / count, length, 0.05), place(0), i % 2 == 0 and DARK or CHROME)
+		table.insert(list.petals, {weld = weld, place = place})
+	end
+end
+
+----------------------------------------------------------------- ROCKET PACK
+local function buildRockets(character, list)
+	local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso")
+	if not torso then return end
+	local model = make("Model", {Name = "MoneXRockets"}, character)
+	table.insert(list.objects, model)
+	local add = builder(model, list, Vector3.new(0, 2, 9))
+	local t, w = torso.Size, torso.Size.X
+	local back = t.Z / 2 + 0.45
+
+	add(torso, Vector3.new(w * 0.65, t.Y * 0.95, 0.55), CFrame.new(0, 0, back - 0.15), DARK, "ball")
+	add(torso, Vector3.new(w * 0.34, t.Y * 0.6, 0.45), CFrame.new(0, 0.05, back + 0.08), RED, "ball")
+	add(torso, Vector3.new(0.22, 0.22, 0.12), CFrame.new(0, 0.2, back + 0.33), GLOW, "ball", Enum.Material.Neon)
+	for _, x in {-1, 1} do -- harness straps and buckles on the chest
+		add(torso, Vector3.new(0.17, t.Y * 1.02, 0.1), CFrame.new(x * w * 0.26, 0, -t.Z / 2 - 0.12), DARK, nil, Enum.Material.Fabric)
+		add(torso, Vector3.new(0.24, 0.2, 0.08), CFrame.new(x * w * 0.26, -0.15, -t.Z / 2 - 0.2), CHROME)
+	end
+	add(torso, Vector3.new(w * 0.6, 0.15, 0.09), CFrame.new(0, -0.15, -t.Z / 2 - 0.14), DARK, nil, Enum.Material.Fabric)
+
+	for _, side in {-1, 1} do
+		local function at(x, y, z) return CFrame.new(side * (w * 0.46 + x), y, back + 0.1 + z) end
+		local function band(y, h, d, color) add(torso, Vector3.new(h, d, d), at(0, y, 0) * UP, color, "tube") end
+		band(0, 2.1, 0.7, CHROME)
+		band(0.3, 0.75, 0.73, RED)
+		for _, y in {0.95, 0.72, -0.12, -0.72, -0.98} do band(y, 0.07, 0.76, DARK) end
+		band(1.1, 0.16, 0.68, GOLD)
+		add(torso, Vector3.new(0.66, 1.15, 0.66), at(0, 1.18, 0), RED, "ball") -- rounded nose cone
+		add(torso, Vector3.new(0.05, 0.4, 0.05), at(0, 1.92, 0), CHROME)
+		for i = 1, 10 do
+			local a = i / 10 * math.pi * 2
+			for _, y in {0.83, -0.85} do
+				add(torso, Vector3.one * 0.07, at(math.cos(a) * 0.36, y, math.sin(a) * 0.36), CHROME, "ball")
+			end
+		end
+		add(torso, Vector3.new(1.45, 0.11, 0.11), at(side * 0.1, -0.15, 0.37) * UP, GOLD, "tube") -- fuel line
+		add(torso, Vector3.new(0.4, 0.16, 0.16), at(-side * 0.3, 0.45, -0.1), DARK, "tube")
+		local lamp = add(torso, Vector3.one * 0.13, at(side * 0.37, 0.55, 0), side < 0 and rgb(255, 40, 40) or rgb(40, 255, 90), "ball", Enum.Material.Neon)
+		table.insert(list.lights, lamp)
+		for _, yaw in {0, 90 * side, 180} do -- swept fins
+			local offset = at(0, -0.72, 0) * CFrame.Angles(0, math.rad(yaw), 0) * CFrame.new(0, 0, 0.55)
+			add(torso, Vector3.new(0.07, 0.75, 0.45), offset, RED, nil)
+			add(torso, Vector3.new(0.09, 0.08, 0.47), offset * CFrame.new(0, -0.37, 0), GOLD)
+		end
+		nozzle(add, torso, at(0, -1.2, 0), 0.26, 10, 0.34, list)
+		jet(torso, at(0, -1.55, 0), list, 1.15)
+	end
+end
+
+----------------------------------------------------------------- IRON BOOTS
+local function buildIron(character, list)
+	local model = make("Model", {Name = "MoneXIronBoots"}, character)
+	table.insert(list.objects, model)
+
+	for _, side in {"Left", "Right"} do
+		local x = side == "Left" and -1 or 1
+		local foot = character:FindFirstChild(side .. "Foot")
+		local leg = character:FindFirstChild(side .. "LowerLeg")
+		local r6 = not foot
+		foot = foot or character:FindFirstChild(side .. " Leg")
+		if not foot then continue end
+		local add = builder(model, list, Vector3.new(x * 4, -1, -3))
+		local s = foot.Size
+		local sole = -s.Y / 2
+		local W, D = s.X + 0.28, s.Z + 0.4
+		local function V(a, b, c) return Vector3.new(a, b, c) end
+		local function at(px, py, pz) return CFrame.new(px, sole + py, pz) end
+
+		-- layered rounded sole, shell, toe cap, heel and ankle
+		add(foot, V(W, 0.12, D * 0.62), at(0, -0.02, -0.04), DARK)
+		for _, z in {-D * 0.32, D * 0.25} do
+			add(foot, V(0.12, W, W * 0.9), at(0, -0.02, z) * UP, DARK, "tube")
+			add(foot, V(0.05, W * 1.04, W * 0.94), at(0, 0.07, z) * UP, GOLD, "tube")
+		end
+		add(foot, V(W * 1.02, 0.72, D * 1.05), at(0, 0.24, -0.08), RED, "ball")
+		add(foot, V(W * 0.86, 0.4, D * 0.5), at(0, 0.21, -D * 0.38), GOLD, "ball")
+		add(foot, V(W * 0.92, 0.55, D * 0.45), at(0, 0.3, D * 0.3), DARK, "ball")
+		for i = 1, 3 do
+			add(foot, V(W * (0.72 - i * 0.08), 0.045, 0.09), at(0, 0.5 + i * 0.045, -D * 0.42 + i * 0.17), DARK)
+		end
+		add(foot, V(W * 0.34, 0.06, 0.06), at(0, 0.25, -D * 0.64), GLOW, "tube", Enum.Material.Neon)
+		add(foot, V(0.42, W * 0.9, W * 0.94), at(0, 0.58, 0.05) * UP, RED, "tube")
+		add(foot, V(0.09, W * 0.99, W * 1.03), at(0, 0.8, 0.05) * UP, GOLD, "tube")
+		for _, k in {-1, 1} do
+			add(foot, V(0.12, 0.34, 0.34), at(k * W * 0.48, 0.55, 0.08), CHROME, "tube")
+			add(foot, V(0.14, 0.14, 0.14), at(k * W * 0.52, 0.55, 0.08), GLOW, "ball", Enum.Material.Neon)
+		end
+
+		if leg then
+			local l = leg.Size
+			local H, A, B = l.Y, l.X + 0.3, l.Z + 0.3
+			add(leg, V(H * 0.66, A * 0.96, B * 0.96), CFrame.new(0, -H * 0.14, 0) * UP, RED, "tube")
+			add(leg, V(A * 1.02, H * 0.5, B * 1.04), CFrame.new(0, 0.05 - H * 0.02, 0.05), RED, "ball")
+			add(leg, V(A * 0.56, H * 0.74, 0.24), CFrame.new(0, -H * 0.08, -B * 0.46), GOLD, "ball")
+			add(leg, V(0.07, H * 0.6, 0.1), CFrame.new(0, -H * 0.08, -B * 0.58), DARK)
+			add(leg, V(A * 0.82, H * 0.34, 0.36), CFrame.new(0, H * 0.33, -B * 0.4), GOLD, "ball") -- knee guard
+			for _, y in {0.2, -0.45} do
+				add(leg, V(0.08, A * 1.03, B * 1.03), CFrame.new(0, H * y, 0) * UP, DARK, "tube")
+			end
+			for _, k in {-1, 1} do
+				add(leg, V(H * 0.5, 0.11, 0.11), CFrame.new(k * A * 0.24, -H * 0.2, B * 0.52) * UP, CHROME, "tube") -- pistons
+				add(leg, V(H * 0.24, 0.18, 0.18), CFrame.new(k * A * 0.24, -H * 0.05, B * 0.52) * UP, DARK, "tube")
+				for _, y in {0.16, -0.38} do
+					add(leg, Vector3.one * 0.09, CFrame.new(k * A * 0.3, H * y, -B * 0.46), CHROME, "ball")
+				end
+			end
+			for i = 0, 2 do
+				add(leg, V(0.06, 0.06, B * 0.4), CFrame.new(x * A * 0.5, -H * (0.02 + i * 0.09), 0), GLOW, nil, Enum.Material.Neon)
+			end
+			-- calf air brake that swings open
+			local function place(open)
+				return CFrame.new(0, H * 0.18, B * 0.5) * CFrame.Angles(-open, 0, 0) * CFrame.new(0, -H * 0.17, 0.05)
+			end
+			local _, weld = add(leg, V(A * 0.6, H * 0.34, 0.08), place(0), GOLD)
+			table.insert(list.flaps, {weld = weld, place = place})
+		end
+
+		nozzle(add, foot, at(0, -0.17, 0.04), W * 0.33, 8, 0.2, list)
+		jet(foot, at(0, -0.36, 0.04), list, r6 and 0.8 or 0.95)
+
+		local hand = character:FindFirstChild(side .. "Hand")
+		local arm = character:FindFirstChild(side .. "LowerArm")
+		if hand then
+			local h = hand.Size
+			if arm then
+				local a = arm.Size
+				add(arm, V(a.Y * 0.7, a.X + 0.2, a.Z + 0.2), CFrame.new(0, -a.Y * 0.15, 0) * UP, RED, "tube")
+				add(arm, V(0.08, a.X + 0.27, a.Z + 0.27), CFrame.new(0, -a.Y * 0.45, 0) * UP, GOLD, "tube")
+			end
+			add(hand, V(0.09, 0.5, 0.5), CFrame.new(0, -h.Y / 2 - 0.02, 0) * UP, CHROME, "tube")
+			add(hand, V(0.11, 0.32, 0.32), CFrame.new(0, -h.Y / 2 - 0.05, 0) * UP, GLOW, "tube", Enum.Material.Neon)
+			jet(hand, CFrame.new(0, -h.Y / 2 - 0.12, 0), list, 0.4)
+		end
+	end
+
+	-- dust ring blown off the ground at take-off and landing
+	local dustAt = make("Attachment", {Position = Vector3.new(0, -2.8, 0)}, list.root)
+	table.insert(list.objects, dustAt)
+	list.dust = make("ParticleEmitter", {Texture = TEX .. "smoke_main.dds",
+		Color = colors(rgb(190, 180, 165), rgb(215, 210, 200)), Size = seq(0.8, 2.6, 4.5), Transparency = seq(0.55, 0.8, 1),
+		Lifetime = NumberRange.new(0.6, 1.2), Speed = NumberRange.new(10, 22), Drag = 3, SpreadAngle = Vector2.new(0, 180),
+		EmissionDirection = Enum.NormalId.Right, Enabled = false, Rate = 90}, dustAt)
+end
+
+-- drives fire, nozzles, air brakes and lamps from one throttle value
+local function engines(throttle, braking, dt)
+	local t = os.clock()
+	for i, item in rig.flames do
+		item.e.Enabled = state.fire and throttle > 0
+		item.e.Rate = item.rate * throttle
+		item.e.Lifetime = NumberRange.new(item.life * (0.3 + throttle * 0.4), item.life * (0.5 + throttle * 0.5))
+	end
+	for i, j in rig.beams do
+		local f = 1 + math.noise(t * 22, i * 3.7) * 0.5
+		j.b.Enabled = state.fire and throttle > 0
+		j.b.Width0, j.b.Width1 = j.w0 * (0.6 + throttle * 0.4) * f, j.w1 * f
+		j.tip.CFrame = j.cf * CFrame.new(0, -j.len * throttle * f, 0)
+	end
+	if os.clock() - rig.started < 0.85 then return end -- pieces are still flying in
+	rig.open = (rig.open or 0) + (throttle - (rig.open or 0)) * math.min(dt * 8, 1)
+	rig.brake = (rig.brake or 0) + ((braking and 1 or 0) - (rig.brake or 0)) * math.min(dt * 7, 1)
+	for _, p in rig.petals do p.weld.C0 = p.place(0.05 + rig.open * 0.3) end
+	for _, f in rig.flaps do f.weld.C0 = f.place(rig.brake * 0.9) end
+	for i, lamp in rig.lights do lamp.Transparency = (t * 1.6 + i * 0.5) % 1 < 0.5 and 0 or 0.8 end
+end
+
+----------------------------------------------------------------- FILM MOMENTS
+local function endShot()
+	if rig and rig.shot then
+		rig.shot = false
+		workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
+	end
+end
+
+-- low orbiting camera for the take-off, blending back to where the player was looking
+local function takeoffShot(camera, age)
+	local root = rig.root
+	if not rig.shot then
+		if rig.shotDone then return end
+		rig.shot, rig.shotDone = true, true
+		rig.camOffset = root.CFrame:ToObjectSpace(camera.CFrame)
+		rig.camBase = root.CFrame.Rotation
+		camera.CameraType = Enum.CameraType.Scriptable
+	end
+	if age > 3.6 or not state.cinema then endShot() return end
+	local turn = rig.camBase * CFrame.Angles(0, math.rad(150 - age * 38), 0)
+	local eye = root.Position + turn * Vector3.new(0, -1.6 + age * 0.75, 7.5 + age)
+	local film = CFrame.lookAt(eye, root.Position + Vector3.new(0, -1.4 + math.min(age, 2) * 0.7, 0))
+	local home = CFrame.new(root.Position) * rig.camBase * rig.camOffset
+	local k = math.clamp((3.6 - age) / 0.9, 0, 1)
+	camera.CFrame = home:Lerp(film, k * k * (3 - 2 * k))
+end
+
+-- three-point "hero landing" with a dust blast
+local function heroLanding(character, humanoid, root, joints)
+	local puff = make("Part", {Anchored = true, CanCollide = false, CanQuery = false, Transparency = 1,
+		Size = Vector3.one, CFrame = CFrame.new(root.Position - Vector3.new(0, 2.8, 0))}, workspace)
+	local e = make("ParticleEmitter", {Texture = TEX .. "smoke_main.dds", Enabled = false, Drag = 4,
+		Color = ColorSequence.new(rgb(200, 190, 172)), Size = seq(1.5, 4, 6), Transparency = seq(0.45, 0.75, 1),
+		Lifetime = NumberRange.new(0.8, 1.5), Speed = NumberRange.new(20, 38), SpreadAngle = Vector2.new(0, 180),
+		EmissionDirection = Enum.NormalId.Right}, puff)
+	e:Emit(70)
+	task.delay(2, function() puff:Destroy() end)
+	playOnce(sfx.ignite, 0.6)
+	kick(1)
+	local pose = {
+		Root = CFrame.new(0, -0.9, 0), Waist = CFrame.Angles(math.rad(-28), 0, 0), Neck = CFrame.Angles(math.rad(22), 0, 0),
+		RightHip = CFrame.Angles(math.rad(70), 0, math.rad(8)), RightKnee = CFrame.Angles(math.rad(-105), 0, 0),
+		LeftHip = CFrame.Angles(math.rad(-5), 0, math.rad(-22)), LeftKnee = CFrame.Angles(math.rad(-95), 0, 0),
+		RightShoulder = CFrame.Angles(math.rad(48), 0, math.rad(8)), LeftShoulder = CFrame.Angles(math.rad(-35), 0, math.rad(-48)),
+	}
+	local began, link = os.clock(), nil
+	link = RunService.PreSimulation:Connect(function()
+		local t = os.clock() - began
+		if t > 1.3 or state.flying or not character.Parent or humanoid.Health <= 0 or humanoid.MoveDirection.Magnitude > 0.1 then
+			link:Disconnect()
+			return
+		end
+		local k = math.clamp(t / 0.12, 0, 1) * math.clamp((1.3 - t) / 0.55, 0, 1)
+		for name, cf in pose do
+			local j = joints[name]
+			if j and j.Parent then j.Transform = j.Transform:Lerp(cf, k) end
+		end
+		local camera = workspace.CurrentCamera
+		if state.shake and t < 0.45 then
+			local a = (0.45 - t) * 0.07
+			camera.CFrame *= CFrame.Angles(math.noise(t * 40, 1) * a, math.noise(t * 40, 2) * a, 0)
+		end
+	end)
+end
+
+-- balancing pose: crouch, wobbly lift-off, steady hover, then streamlined flight
+local function ironPose(dt)
+	local age = os.clock() - rig.started
+	local t = os.clock()
+	local v = rig.root.AssemblyLinearVelocity
+	local lv = rig.root.CFrame:VectorToObjectSpace(v)
+	local accel = (lv - (rig.lastVel or lv)) / math.max(dt, 1 / 240)
+	rig.lastVel = lv
+	rig.accel = (rig.accel or Vector3.zero):Lerp(accel, math.min(dt * 4, 1))
+	local sway = math.clamp(rig.accel.X * 0.25, -25, 25)
+
+	local w = 0.16 -- how hard the body is fighting for balance
+	if rig.grounded and age < 3.4 then
+		w = age < 1.6 and 0 or math.clamp(1.15 - (age - 1.6) * 0.55, 0.16, 1)
+	elseif rig.landing then
+		w = 0.55
+	end
+	rig.wobble = w
+	local function n(speed, seed)
+		return math.clamp(math.noise(t * speed, seed) * 2, -1, 1) * w
+	end
+
+	local pose = {
+		RightShoulder = {4 + n(2.4, 1) * 32, 0, 24 + n(2.9, 2) * 26 - sway},
+		LeftShoulder = {4 + n(2.2, 3) * 32, 0, -24 + n(2.7, 4) * 26 - sway},
+		RightElbow = {18 + n(3, 5) * 20, 0, 0}, LeftElbow = {18 + n(2.6, 6) * 20, 0, 0},
+		RightHip = {4 + n(1.9, 7) * 18, 0, 4}, LeftHip = {-3 + n(2.1, 8) * 18, 0, -4},
+		RightKnee = {-14 + n(2.3, 9) * 16, 0, 0}, LeftKnee = {-8 + n(2.5, 10) * 16, 0, 0},
+		RightAnkle = {8 + n(2.8, 11) * 14, 0, 0}, LeftAnkle = {6 + n(3.1, 12) * 14, 0, 0},
+		Waist = {n(1.7, 13) * 10, 0, n(1.5, 14) * 10}, Neck = {-n(1.7, 13) * 8, 0, 0},
+	}
+
+	local flat = Vector3.new(v.X, 0, v.Z).Magnitude
+	local f = math.clamp((flat - 15) / 90, 0, 1)
+	local function toward(name, target, k)
+		for i = 1, 3 do pose[name][i] += (target[i] - pose[name][i]) * k end
+	end
+	if rig.grounded and age > 0.85 and age < 1.6 then -- crouch while the thrusters spool up
+		toward("RightHip", {28, 0, 6}, 1); toward("LeftHip", {28, 0, -6}, 1)
+		toward("RightKnee", {-52, 0, 0}, 1); toward("LeftKnee", {-52, 0, 0}, 1)
+		toward("RightAnkle", {22, 0, 0}, 1); toward("LeftAnkle", {22, 0, 0}, 1)
+		toward("Waist", {-14, 0, 0}, 1); toward("Neck", {-10, 0, 0}, 1)
+		toward("RightShoulder", {-14, 0, 34}, 1); toward("LeftShoulder", {-14, 0, -34}, 1)
+	elseif state.flying and aBrake:GetState() and v.Magnitude > 15 then
+		toward("RightHip", {45, 0, 4}, 0.9); toward("LeftHip", {35, 0, -4}, 0.9)
+		toward("RightShoulder", {55, 0, 18}, 0.9); toward("LeftShoulder", {55, 0, -18}, 0.9)
+	else
+		toward("RightShoulder", {-24, 0, 14}, f); toward("LeftShoulder", {-24, 0, -14}, f)
+		toward("RightElbow", {4, 0, 0}, f); toward("LeftElbow", {4, 0, 0}, f)
+		toward("RightHip", {-3, 0, 2}, f); toward("LeftHip", {-3, 0, -2}, f)
+		toward("RightKnee", {-3, 0, 0}, f); toward("LeftKnee", {-10, 0, 0}, f)
+		toward("RightAnkle", {-25, 0, 0}, f); toward("LeftAnkle", {-25, 0, 0}, f)
+		toward("Neck", {state.boost and 45 or 22, 0, 0}, f)
+	end
+
+	rig.smooth = rig.smooth or {}
+	local ease = math.min(dt * 10, 1)
+	local blend = math.clamp((age - 0.5) * 3, 0, 1)
+	for name, a in pose do
+		local j = rig.joints[name]
+		if j and j.Parent then
+			local target = CFrame.Angles(math.rad(a[1]), math.rad(a[2]), math.rad(a[3]))
+			rig.smooth[name] = (rig.smooth[name] or CFrame.identity):Lerp(target, ease)
+			j.Transform = j.Transform:Lerp(rig.smooth[name], blend)
+		end
+	end
+end
+
+----------------------------------------------------------------- EXTRA STYLES: wings, storm, hoverboard
+local EXTRA = {wings = true, storm = true, board = true}
+sfx.flapA = newAudio("WingFlapA", "rbxassetid://9113444792", 1.6, false)
+sfx.flapB = newAudio("WingFlapB", "rbxassetid://9113444620", 1.4, false)
+sfx.zap = newAudio("ElectricArc", "rbxassetid://9114236059", 0, true)
+sfx.strike = newAudio("LightningStrike", "rbxassetid://4961088919", 1.2, false)
+sfx.thunder = newAudio("ThunderRumble", "rbxassetid://4961240438", 0.6, false)
+sfx.hum = newAudio("HoverHum", "rbxassetid://9116386858", 0, true)
+
+local function looseModel(list, name)
+	local model = make("Model", {Name = name}, list.character)
+	table.insert(list.objects, model)
+	local function add(limb, size, offset, color, mesh, material, transparency)
+		local p = make("Part", {Size = size, Color = color, Material = material or Enum.Material.SmoothPlastic,
+			Transparency = transparency or 0, CanCollide = false, CanQuery = false, CanTouch = false, Massless = true,
+			CastShadow = false, CFrame = limb.CFrame * offset}, nil)
+		if mesh then make("SpecialMesh", {MeshType = mesh}, p) end
+		p.Parent = model
+		return p, make("Weld", {Part0 = limb, Part1 = p, C0 = offset}, p)
+	end
+	return add
+end
+
+local function glitter(parent, list, color, rate, size, speed)
+	local e = make("ParticleEmitter", {Texture = "rbxasset://textures/particles/sparkles_main.dds", Color = ColorSequence.new(color),
+		LightEmission = 1, Brightness = 3, Size = seq(size, size * 0.6, 0), Transparency = seq(0.1, 0.4, 1),
+		Lifetime = NumberRange.new(0.5, 1.2), Speed = NumberRange.new(speed * 0.3, speed), SpreadAngle = Vector2.new(180, 180),
+		Drag = 2, Rate = rate}, parent)
+	table.insert(list.fx, e)
+	return e
+end
+
+local function ribbon(part, list, p0, p1, c1, c2, life)
+	local a = make("Attachment", {Position = p0}, part)
+	local b = make("Attachment", {Position = p1}, part)
+	local t = make("Trail", {Attachment0 = a, Attachment1 = b, Lifetime = life, LightEmission = 1, Color = ColorSequence.new(c1, c2),
+		Transparency = NumberSequence.new(0.25, 1), WidthScale = NumberSequence.new(1, 0)}, part)
+	for _, o in {a, b, t} do table.insert(list.objects, o) end
+	table.insert(list.fx, t)
+end
+
+local builders = {}
+
+function builders.wings(list, torso)
+	local add = looseModel(list, "MoneXWings")
+	local back = torso.Size.Z / 2 + 0.2
+	local fabric = Enum.Material.Fabric
+	list.feathers = {}
+	local function feather(place, off, size, color, mesh, material, k)
+		local p, weld = add(torso, size, place(0, 0) * off, color, mesh, material)
+		table.insert(list.feathers, {weld = weld, place = place, off = off, k = k})
+		return p
+	end
+	-- flight feathers, two rows of coverts and a soft down layer
+	local layers = {
+		{n = 13, len = 3.5, w = 0.42, color = rgb(196, 204, 222), tip = rgb(92, 104, 140)},
+		{n = 12, len = 2.4, w = 0.44, color = rgb(222, 226, 236)},
+		{n = 11, len = 1.55, w = 0.44, color = rgb(238, 238, 240)},
+		{n = 10, len = 0.85, w = 0.42, color = rgb(250, 244, 228)},
+	}
+	for _, side in {-1, 1} do
+		for layer, info in layers do
+			for i = 1, info.n do
+				local k = i / info.n
+				local x, y = 0.1 + k * 3.7, math.sin(k * math.pi * 0.85) * 1.35
+				local len = info.len * (0.5 + 0.5 * math.sin(k * math.pi * 0.72))
+				local function place(lift, sweep)
+					return CFrame.new(side * 0.35, 0.35, back + layer * 0.075) * CFrame.Angles(0, -side * sweep * k, side * lift * (0.45 + k * 0.75))
+						* CFrame.new(side * x, y, 0) * CFrame.Angles(0, 0, side * math.rad(6 + k * k * 86)) * CFrame.new(0, -len / 2, 0)
+				end
+				local vane = feather(place, CFrame.identity, Vector3.new(info.w, len, 0.08), info.color, Enum.MeshType.Sphere, fabric, k)
+				feather(place, CFrame.new(0, 0.05, 0.045), Vector3.new(0.035, len * 0.86, 0.02), rgb(150, 140, 125), nil, nil, k) -- quill
+				if info.tip then
+					feather(place, CFrame.new(0, -len * 0.3, -0.005), Vector3.new(info.w * 0.8, len * 0.42, 0.095), info.tip,
+						Enum.MeshType.Sphere, fabric, k)
+					if i == info.n then
+						ribbon(vane, list, Vector3.new(0, -len / 2, 0), Vector3.new(0, -len / 2 + 0.12, 0), rgb(255, 240, 200), rgb(150, 190, 255), 0.35)
+					end
+				end
+			end
+		end
+		-- golden leading-edge bone with joints
+		for i = 0, 7 do
+			local k0, k1 = i / 8, (i + 1) / 8
+			local function point(k) return Vector3.new(side * (0.1 + k * 3.7), math.sin(k * math.pi * 0.85) * 1.35, 0) end
+			local a, b, k = point(k0), point(k1), (k0 + k1) / 2
+			local function place(lift, sweep)
+				return CFrame.new(side * 0.35, 0.35, back + 0.34) * CFrame.Angles(0, -side * sweep * k, side * lift * (0.45 + k * 0.75))
+					* CFrame.lookAt((a + b) / 2, b)
+			end
+			local thick = 0.3 - k * 0.18
+			feather(place, CFrame.identity, Vector3.new(thick, thick, (b - a).Magnitude * 1.35), rgb(214, 170, 70),
+				Enum.MeshType.Sphere, Enum.Material.Metal, k)
+		end
+	end
+	add(torso, Vector3.new(1.15, 1.3, 0.34), CFrame.new(0, 0.25, back + 0.12), rgb(196, 150, 55), Enum.MeshType.Sphere, Enum.Material.Metal)
+	local gem = add(torso, Vector3.new(0.34, 0.5, 0.2), CFrame.new(0, 0.3, back + 0.32), rgb(130, 215, 255), Enum.MeshType.Sphere, Enum.Material.Neon)
+	glitter(gem, list, rgb(255, 245, 210), 14, 0.2, 5)
+	-- loose down drifting away
+	table.insert(list.fx, make("ParticleEmitter", {Texture = "rbxasset://textures/particles/sparkles_main.dds",
+		Color = ColorSequence.new(rgb(255, 255, 255)), Size = seq(0.22, 0.2, 0), Transparency = seq(0.2, 0.4, 1),
+		Lifetime = NumberRange.new(1.5, 2.8), Speed = NumberRange.new(1, 4), Drag = 1, Acceleration = Vector3.new(0, -5, 0),
+		RotSpeed = NumberRange.new(-180, 180), Squash = NumberSequence.new(1.4), SpreadAngle = Vector2.new(120, 120),
+		WindAffectsDrag = true, Rate = 9}, gem))
+end
+
+function builders.storm(list, torso)
+	local add = looseModel(list, "MoneXStorm")
+	local metal, neon = Enum.Material.Metal, Enum.Material.Neon
+	local t = torso.Size
+	local steel, navy = rgb(120, 130, 150), rgb(22, 30, 62)
+	list.bolts, list.cape, list.spin = {}, {}, {}
+	for i = 1, 48 do
+		local p, weld = add(list.root, Vector3.new(0.07, 0.07, 0.5), CFrame.identity, rgb(170, 215, 255), nil, neon)
+		list.bolts[i] = {p = p, weld = weld}
+	end
+	-- storm armour: layered pauldrons, chest disc and belt
+	for _, side in {-1, 1} do
+		for i = 0, 2 do
+			add(torso, Vector3.new(0.95 - i * 0.13, 0.42, t.Z + 0.45 - i * 0.12), CFrame.new(side * (t.X * 0.55 + i * 0.17), t.Y * 0.45 - i * 0.14, 0)
+				* CFrame.Angles(0, 0, -side * 0.3), i == 1 and rgb(196, 160, 80) or steel, Enum.MeshType.Sphere, metal)
+		end
+		add(torso, Vector3.new(0.24, 0.24, 0.14), CFrame.new(side * t.X * 0.36, t.Y * 0.36, -t.Z / 2 - 0.14), rgb(210, 175, 90),
+			Enum.MeshType.Sphere, metal)
+	end
+	add(torso, Vector3.new(0.22, t.X * 0.55, t.X * 0.55), CFrame.new(0, 0.1, -t.Z / 2 - 0.08) * CFrame.Angles(0, math.rad(90), 0), steel,
+		Enum.MeshType.Cylinder, metal)
+	local core = add(torso, Vector3.new(0.34, 0.34, 0.18), CFrame.new(0, 0.1, -t.Z / 2 - 0.2), rgb(190, 230, 255), Enum.MeshType.Sphere, neon)
+	glitter(core, list, rgb(150, 200, 255), 40, 0.3, 14)
+	add(torso, Vector3.new(t.X + 0.16, 0.22, t.Z + 0.2), CFrame.new(0, -t.Y * 0.44, 0), rgb(90, 70, 40), nil, metal)
+	-- a heavy cape built from strips so it can ripple
+	for c = 1, 6 do
+		for r = 1, 7 do
+			local p, weld = add(torso, Vector3.new(t.X / 6 + 0.12, 0.64, 0.05), CFrame.new(0, -r * 0.5, t.Z),
+				c % 2 == 0 and navy or rgb(27, 37, 76), nil, Enum.Material.Fabric)
+			list.cape[(c - 1) * 7 + r] = {p = p, weld = weld}
+		end
+	end
+	-- rocks lifted by the charge, circling the body
+	for i = 1, 9 do
+		local p, weld = add(list.root, Vector3.new(0.35, 0.28, 0.3) * (0.7 + i % 3 * 0.35), CFrame.identity, rgb(78, 76, 82), nil,
+			Enum.Material.Slate)
+		table.insert(list.spin, {weld = weld, place = function(time)
+			local a = time * 1.3 + i / 9 * math.pi * 2
+			return CFrame.new(math.cos(a) * 3.3, -2.4 + math.sin(time * 2 + i) * 0.5 + i % 3 * 0.45, math.sin(a) * 3.3)
+				* CFrame.Angles(time + i, time * 0.7, i)
+		end})
+	end
+	for _, name in {"LeftHand", "RightHand", "Left Arm", "Right Arm"} do
+		local hand = list.character:FindFirstChild(name)
+		if hand then
+			local orb = add(hand, Vector3.one * 0.5, CFrame.new(0, -hand.Size.Y / 2 - 0.15, 0), rgb(150, 205, 255),
+				Enum.MeshType.Sphere, neon, 0.35)
+			glitter(orb, list, rgb(190, 225, 255), 30, 0.28, 6)
+			ribbon(orb, list, Vector3.new(0, 0.25, 0), Vector3.new(0, -0.25, 0), rgb(220, 240, 255), rgb(70, 90, 255), 0.45)
+		end
+	end
+	local folder = make("Folder", {Name = "MoneXStrike"}, workspace)
+	local from = list.root.Position + Vector3.new(0, 90, 0)
+	for i = 1, 14 do
+		local to = list.root.Position + Vector3.new(0, 90 * (1 - i / 14), 0)
+		if i < 14 then to += Vector3.new(math.random(-50, 50) / 10, 0, math.random(-50, 50) / 10) end
+		make("Part", {Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+			Material = neon, Color = rgb(215, 235, 255), Size = Vector3.new(0.35, 0.35, (to - from).Magnitude),
+			CFrame = CFrame.lookAt((from + to) / 2, to)}, folder)
+		from = to
+	end
+	task.delay(0.18, function() folder:Destroy() end)
+	playOnce(sfx.strike)
+	sfx.zap:Play()
+	list.nextRumble = os.clock() + 5
+	kick(1)
+end
+
+function builders.board(list)
+	local add = looseModel(list, "MoneXBoard")
+	local root, humanoid = list.root, list.humanoid
+	local drop = humanoid.RigType == Enum.HumanoidRigType.R15 and humanoid.HipHeight + root.Size.Y / 2 or 3
+	local function at(x, y, z) return CFrame.new(x, -drop + y, z) end
+	local metal, neon = Enum.Material.Metal, Enum.Material.Neon
+	local ball, tube = Enum.MeshType.Sphere, Enum.MeshType.Cylinder
+	local black, gun, chrome = rgb(18, 20, 27), rgb(62, 68, 84), rgb(188, 196, 208)
+	local cyan, pink = rgb(0, 225, 255), rgb(255, 45, 190)
+	local along = CFrame.Angles(0, math.rad(90), 0) -- cylinder pointing forward and back
+	list.spin = {}
+
+	local deck = add(root, Vector3.new(2.1, 0.34, 5.6), at(0, -0.14, 0), black, ball, metal)
+	add(root, Vector3.new(1.78, 0.2, 4.95), at(0, -0.01, 0), gun, ball, metal)
+	add(root, Vector3.new(1.3, 0.07, 3.3), at(0, 0.07, 0), rgb(32, 33, 38), nil, Enum.Material.Fabric) -- grip pad
+	add(root, Vector3.new(2.2, 0.07, 5.72), at(0, -0.18, 0), cyan, ball, neon)
+	for _, x in {-1, 1} do
+		add(root, Vector3.new(3.4, 0.16, 0.16), at(x * 0.9, -0.08, 0) * along, chrome, tube, metal) -- rails
+		add(root, Vector3.new(0.05, 0.05, 2.9), at(x * 0.72, 0.1, 0), pink, nil, neon)
+		add(root, Vector3.new(0.09, 0.5, 0.9), at(x * 0.55, 0.1, 2.35) * CFrame.Angles(0.5, 0, x * -0.25), gun, ball, metal) -- tail fins
+		for _, z in {-1.35, -0.45, 0.45, 1.35} do
+			add(root, Vector3.one * 0.11, at(x * 0.78, 0.07, z), chrome, ball, metal)
+		end
+		-- jet pods
+		add(root, Vector3.new(1.7, 0.5, 0.5), at(x * 0.55, -0.42, 1.45) * along, gun, tube, metal)
+		add(root, Vector3.new(0.5, 0.52, 0.52), at(x * 0.55, -0.42, 0.55), black, ball, metal)
+		for _, z in {0.85, 1.6, 2.32} do
+			add(root, Vector3.new(0.09, 0.57, 0.57), at(x * 0.55, -0.42, z) * along, chrome, tube, metal)
+		end
+		local mouth = add(root, Vector3.new(0.06, 0.38, 0.38), at(x * 0.55, -0.42, 2.38) * along, cyan, tube, neon)
+		local from = make("Attachment", {CFrame = along:Inverse() * CFrame.new(0, 0, 0.05)}, mouth)
+		local to = make("Attachment", {CFrame = along:Inverse() * CFrame.new(0, 0, 1.8)}, mouth)
+		table.insert(list.fx, make("Beam", {Attachment0 = from, Attachment1 = to, FaceCamera = true, Width0 = 0.4, Width1 = 0.02,
+			LightEmission = 1, LightInfluence = 0, Brightness = 4, Color = colors(rgb(255, 255, 255), cyan, rgb(90, 60, 255)),
+			Transparency = seq(0.05, 0.4, 1)}, mouth))
+	end
+	for _, z in {-1.65, 1.0} do
+		add(root, Vector3.new(0.22, 1.2, 1.2), at(0, -0.34, z) * UP, gun, tube, metal)
+		add(root, Vector3.new(0.06, 0.98, 0.98), at(0, -0.46, z) * UP, cyan, tube, neon)
+		local hub = add(root, Vector3.new(0.12, 0.36, 0.36), at(0, -0.49, z) * UP, chrome, tube, metal)
+		for i = 1, 5 do -- spinning turbine blades
+			local function place(time)
+				return at(0, -0.5, z) * CFrame.Angles(0, time * 17 + i / 5 * math.pi * 2, 0) * CFrame.new(0.25, 0, 0) * CFrame.Angles(0.5, 0, 0)
+			end
+			local _, weld = add(root, Vector3.new(0.42, 0.03, 0.13), place(0), black, nil, metal)
+			table.insert(list.spin, {weld = weld, place = place})
+		end
+		table.insert(list.fx, make("ParticleEmitter", {Texture = "rbxasset://textures/particles/sparkles_main.dds", LightEmission = 1,
+			Color = ColorSequence.new(cyan), Size = seq(0.45, 0.3, 0), Transparency = seq(0.2, 0.5, 1),
+			Lifetime = NumberRange.new(0.2, 0.45), Speed = NumberRange.new(5, 10), SpreadAngle = Vector2.new(15, 15),
+			EmissionDirection = Enum.NormalId.Left, Rate = 45}, hub))
+	end
+	ribbon(deck, list, Vector3.new(-1, 0, 2.4), Vector3.new(-0.7, 0, 2.55), cyan, rgb(60, 80, 255), 0.7)
+	ribbon(deck, list, Vector3.new(1, 0, 2.4), Vector3.new(0.7, 0, 2.55), pink, rgb(120, 40, 255), 0.7)
+	sfx.hum:Play()
+	playOnce(sfx.ignite, 1.6)
+end
+
+local lightColor = {wings = rgb(255, 230, 170), storm = rgb(130, 180, 255), board = rgb(0, 220, 255)}
+
+local function extraEffects(dt, intensity, boosting)
+	for _, e in rig.fx do e.Enabled = state.fire end
+	rig.light.Color = lightColor[rig.mode]
+	rig.light.Brightness = state.fire and 1.5 + intensity * 2 or 0
+	local t = os.clock()
+	if rig.mode == "wings" then
+		-- slow strong beats while hovering, a swept-back glide when fast
+		local glide = math.clamp(intensity * 3, 0, 1)
+		rig.glide = (rig.glide or 0) + (glide - (rig.glide or 0)) * math.min(dt * 3, 1)
+		local g = rig.glide
+		local climbing = rig.root.AssemblyLinearVelocity.Y > 12
+		rig.phase = (rig.phase or 0) + dt * (climbing and 9 or 5.2 - g * 2)
+		local amp = (climbing and 0.65 or 0.45) * (1 - g * 0.85)
+		for _, f in rig.feathers do
+			local lift = math.sin(rig.phase - f.k * 0.9) * amp + 0.1 * (1 - g)
+			f.weld.C0 = f.place(lift, 0.12 + g * 0.85 + math.cos(rig.phase - f.k) * amp * 0.35) * f.off
+		end
+		local beat = math.floor((rig.phase + math.pi / 2) / (math.pi * 2))
+		if beat ~= rig.beat and g < 0.7 then
+			rig.wingSide = not rig.wingSide
+			playOnce(rig.wingSide and sfx.flapA or sfx.flapB, (climbing and 0.68 or 0.56) + math.random() * 0.08)
+		end
+		rig.beat = beat
+	elseif rig.mode == "storm" then
+		sfx.zap.Volume = state.fire and 0.45 + intensity * 0.5 or 0
+		if t > rig.nextRumble then
+			rig.nextRumble = t + 5 + math.random() * 5
+			playOnce(sfx.thunder, 0.85 + math.random() * 0.3)
+		end
+		-- cape: lifts and flutters harder the faster you go
+		local torso = rig.character:FindFirstChild("UpperTorso") or rig.character:FindFirstChild("Torso")
+		if torso then
+			local size = torso.Size
+			for c = 1, 6 do
+				local pos = Vector3.new((c - 3.5) * size.X / 6, size.Y / 2 - 0.05, size.Z / 2 + 0.14)
+				for r = 1, 7 do
+					local a = 0.1 + intensity * 0.4 + math.clamp(intensity * 4, 0, 1) * 0.8
+						+ math.sin(t * (4 + intensity * 14) - r * 0.85 + c * 0.45) * (0.05 + r * 0.022)
+					local turn = CFrame.Angles(-a, 0, 0)
+					local step = turn * Vector3.new((c - 3.5) * 0.045, -0.52, 0)
+					rig.cape[(c - 1) * 7 + r].weld.C0 = CFrame.new(pos + step / 2) * turn
+					pos += step
+				end
+			end
+		end
+		for _, o in rig.spin do o.weld.C0 = o.place(t) end
+		if t < (rig.nextArc or 0) then return end
+		rig.nextArc = t + 0.06
+		local function around()
+			local a = math.random() * math.pi * 2
+			local r = 1.2 + math.random() * (boosting and 2 or 1.1)
+			return Vector3.new(math.cos(a) * r, math.random() * 6 - 3, math.sin(a) * r)
+		end
+		local from
+		for i, bolt in rig.bolts do
+			if i % 4 == 1 then from = around() end
+			local to = from + Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 1.5
+			bolt.p.Size = Vector3.new(0.07, 0.07, (to - from).Magnitude)
+			bolt.weld.C0 = CFrame.lookAt((from + to) / 2, to)
+			bolt.p.Transparency = state.fire and math.random() < 0.75 and 0 or 1
+			from = to
+		end
+	else
+		for _, o in rig.spin do o.weld.C0 = o.place(t) end
+		sfx.hum.Volume = 0.55 + intensity * 0.6 + (boosting and 0.3 or 0)
+		sfx.hum.PlaybackSpeed = 0.95 + intensity * 0.7
+	end
+end
+
+local function extraPose(dt)
+	local t = os.clock()
+	local v = rig.root.AssemblyLinearVelocity
+	local lv = rig.root.CFrame:VectorToObjectSpace(v)
+	local f = math.clamp((v.Magnitude - 15) / 80, 0, 1)
+	local side = math.clamp(lv.X / 4, -20, 20)
+	local b = math.sin(t * 2)
+	local pose, hover, fast, drop = nil, nil, nil, 0
+	if rig.mode == "wings" then
+		local beat = math.sin((rig.phase or 0) - 0.5)
+		hover = {RightShoulder = {10, 0, 38 + beat * 10}, LeftShoulder = {10, 0, -38 - beat * 10}, RightElbow = {22, 0, 0},
+			LeftElbow = {22, 0, 0}, RightHip = {4 + b * 3, 0, 2}, LeftHip = {24, 0, -3}, RightKnee = {-12, 0, 0},
+			LeftKnee = {-50 - b * 5, 0, 0}, RightAnkle = {-30, 0, 0}, LeftAnkle = {-30, 0, 0}, Waist = {beat * 7, 0, -side * 0.3},
+			Neck = {8 - beat * 5, 0, 0}}
+		fast = {RightShoulder = {-12, 0, 62}, LeftShoulder = {-12, 0, -62}, RightElbow = {5, 0, 0}, LeftElbow = {5, 0, 0},
+			RightHip = {-6, 0, 2}, LeftHip = {-6, 0, -2}, RightKnee = {-4, 0, 0}, LeftKnee = {-18, 0, 0},
+			RightAnkle = {-35, 0, 0}, LeftAnkle = {-35, 0, 0}, Waist = {6, 0, -side * 0.6}, Neck = {38, 0, 0}}
+		drop = beat * 0.22
+	elseif rig.mode == "storm" then
+		local jolt = math.noise(t * 14, 3) * 5
+		hover = {RightShoulder = {28 + b * 6, 0, 58 + jolt}, LeftShoulder = {28 + b * 6, 0, -58 - jolt}, RightElbow = {38, 0, 0},
+			LeftElbow = {38, 0, 0}, RightHip = {-4, 0, 10}, LeftHip = {-4, 0, -10}, RightKnee = {-10 - b * 4, 0, 0},
+			LeftKnee = {-26 + b * 4, 0, 0}, RightAnkle = {-24, 0, 0}, LeftAnkle = {-24, 0, 0}, Waist = {9, 0, 0}, Neck = {12 + jolt, 0, 0}}
+		fast = {RightShoulder = {165, 0, 4}, LeftShoulder = {-22, 0, -30}, RightElbow = {0, 0, 0}, LeftElbow = {30, 0, 0},
+			RightHip = {-4, 0, 3}, LeftHip = {22, 0, -3}, RightKnee = {-6, 0, 0}, LeftKnee = {-58, 0, 0},
+			RightAnkle = {-25, 0, 0}, LeftAnkle = {-25, 0, 0}, Waist = {-4, -12, -side * 0.5}, Neck = {30, 8, 0}}
+		drop = b * 0.15
+	else -- surfing stance, crouching lower with speed
+		local carve = math.sin(t * 1.7) * 5
+		hover = {RightShoulder = {14 + carve, 0, 62 - side}, LeftShoulder = {14 - carve, 0, -52 - side}, RightElbow = {20, 0, 0},
+			LeftElbow = {28, 0, 0}, RightHip = {20, 0, 13}, LeftHip = {20, 0, -13}, RightKnee = {-36, 0, 0}, LeftKnee = {-36, 0, 0},
+			RightAnkle = {16, 0, -12}, LeftAnkle = {16, 0, 12}, Waist = {-8, 16, carve * 0.5}, Neck = {4, 46, 0}}
+		fast = {RightShoulder = {50, 0, 40 - side}, LeftShoulder = {-32, 0, -44 - side}, RightElbow = {14, 0, 0},
+			LeftElbow = {20, 0, 0}, RightHip = {48, 0, 16}, LeftHip = {48, 0, -16}, RightKnee = {-84, 0, 0}, LeftKnee = {-84, 0, 0},
+			RightAnkle = {36, 0, -14}, LeftAnkle = {36, 0, 14}, Waist = {-24, 20, -side * 0.6}, Neck = {18, 44, 0}}
+		drop = -0.25 - f * 0.6
+	end
+	rig.smooth = rig.smooth or {}
+	local ease = math.min(dt * 7, 1)
+	local function apply(name, target)
+		local j = rig.joints[name]
+		if j and j.Parent then
+			rig.smooth[name] = (rig.smooth[name] or CFrame.identity):Lerp(target, ease)
+			j.Transform = j.Transform:Lerp(rig.smooth[name], math.clamp((t - rig.started) * 3, 0, 1))
+		end
+	end
+	for name, a in hover do
+		local c = fast[name]
+		apply(name, CFrame.Angles(math.rad(a[1] + (c[1] - a[1]) * f), math.rad(a[2] + (c[2] - a[2]) * f), math.rad(a[3] + (c[3] - a[3]) * f)))
+	end
+	apply("Root", CFrame.new(0, drop, 0) * CFrame.Angles(0, rig.mode == "board" and math.rad(-62) or 0, 0))
+end
+
+----------------------------------------------------------------- FLIGHT
+local function stopFlight()
+	if not state.flying then return end
+	state.flying, state.boost = false, false
+	state.touchUp, state.touchDown, state.touchBoost = false, false, false
+	flyCtx.Enabled = false
+	if rig then
+		endShot()
+		for _, o in rig.objects do o:Destroy() end
+		if rig.humanoid.Parent then
+			rig.humanoid.PlatformStand = false
+			rig.humanoid.AutoRotate = true
+			rig.humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end
+		rig = nil
+	end
+	sfx.rumble:Stop()
+	sfx.crackle:Stop()
+	sfx.wind:Stop()
+	sfx.engine:Stop()
+	sfx.burn:Stop()
+	sfx.ignite:Stop()
+	for _, name in {"flapA", "flapB", "zap", "strike", "thunder", "hum"} do
+		if sfx[name] then sfx[name]:Stop() end
+	end
+	status.Text, flyButton.Text = "GROUNDED", "START FLIGHT"
+	refreshDevice()
+	setPanel(state.panel)
+end
+
+local function startFlight()
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not (humanoid and root) or humanoid.Health <= 0 or humanoid.SeatPart then return end
+	state.flying = true
+	rig = {character = character, humanoid = humanoid, root = root, objects = {}, emitters = {}, trails = {}, joints = {},
+		flames = {}, docks = {}, fx = {}, beams = {}, petals = {}, flaps = {}, lights = {}, mode = state.mode, started = os.clock(), ignited = false,
+		grounded = humanoid.FloorMaterial ~= Enum.Material.Air}
+
+	local at = make("Attachment", {Name = "MoneXRootAt"}, root)
+	rig.velocity = make("LinearVelocity", {Attachment0 = at, MaxForce = math.huge,
+		RelativeTo = Enum.ActuatorRelativeTo.World, VectorVelocity = Vector3.new(0, state.mode == "hero" and 25 or 0, 0)}, root)
+	rig.align = make("AlignOrientation", {Attachment0 = at, Mode = Enum.OrientationAlignmentMode.OneAttachment,
+		MaxTorque = math.huge, Responsiveness = 25, CFrame = root.CFrame.Rotation}, root)
+	rig.light = make("PointLight", {Color = Color3.fromRGB(255, 130, 40), Range = 20, Brightness = 0}, root)
+	for _, o in {at, rig.velocity, rig.align, rig.light} do table.insert(rig.objects, o) end
+
+	local r15 = humanoid.RigType == Enum.HumanoidRigType.R15
+	for _, name in (r15 and {"LeftFoot", "RightFoot", "LeftHand", "RightHand"} or {"Left Leg", "Right Leg", "Left Arm", "Right Arm"}) do
+		local part = character:FindFirstChild(name)
+		if part and state.mode == "hero" then
+			buildFire(part, Vector3.new(0, -part.Size.Y / 2, 0), rig)
+		end
+	end
+	if r15 then
+		for _, j in character:GetDescendants() do
+			if j:IsA("Motor6D") or j:IsA("AnimationConstraint") then rig.joints[j.Name] = j end
+		end
+	end
+
+	humanoid.PlatformStand = true
+	humanoid.AutoRotate = false
+	flyCtx.Enabled = not state.nav
+	sfx.wind:Play()
+	if EXTRA[state.mode] then
+		local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso")
+		if torso then builders[state.mode](rig, torso) end
+	elseif state.mode ~= "hero" then
+		if state.mode == "rocket" then buildRockets(character, rig) else buildIron(character, rig) end
+		for _, dock in rig.docks do
+			TweenService:Create(dock.weld, TweenInfo.new(0.8, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+				{C0 = dock.final}):Play()
+		end
+	else
+		sfx.rumble:Play()
+		sfx.crackle:Play()
+	end
+	playOnce(sfx.whoosh, 0.9)
+	kick(0.6)
+	status.Text, flyButton.Text = "AIRBORNE", "STOP FLIGHT"
+	refreshDevice()
+	setPanel(state.panel)
+end
+
+toggleFlight = function()
+	-- iron boots set you down gently; pressing again drops at once
+	if state.flying and rig and rig.mode ~= "hero" and not rig.landing then
+		rig.landing = true
+		playOnce(sfx.whoosh, 0.7)
+		flyButton.Text = "DROP NOW"
+	elseif state.flying then
+		playOnce(sfx.whoosh, 0.7)
+		kick(0.7)
+		stopFlight()
+	else
+		startFlight()
+	end
+end
+
+setMode = function(mode)
+	local wasFlying = state.flying
+	if wasFlying and rig.mode == mode then return end
+	stopFlight()
+	state.mode = mode
+	refreshMode()
+	-- picking Rocket Fly calls the rockets and launches straight away
+	if wasFlying or mode ~= "hero" then startFlight() end
+end
+
+local function click(fn)
+	return function()
+		if UserInputService:GetFocusedTextBox() then return end
+		playOnce(sfx.click)
+		fn()
+	end
+end
+aToggle.Pressed:Connect(click(function() toggleFlight() end))
+aPanel.Pressed:Connect(click(function() setPanel(not state.panel) end))
+aFocus.Pressed:Connect(click(function() task.defer(setNav, true) end))
+aBack.Pressed:Connect(click(function() task.defer(setNav, false) end))
+aFire.Pressed:Connect(click(function() state.fire = not state.fire; refreshFire() end))
+aMode.Pressed:Connect(click(function() local order = {"hero", "rocket", "iron", "wings", "storm", "board"}
+	setMode(order[table.find(order, state.mode) % #order + 1]) end))
+aCinema.Pressed:Connect(click(function() state.cinema = not state.cinema; refreshCinema() end))
+aRoll.Pressed:Connect(function()
+	if state.rollTime <= 0 then
+		state.rollTime = 0.8
+		playOnce(sfx.whoosh, 1.3)
+		kick(0.8)
+	end
+end)
+fabFly.Activated:Connect(function() playOnce(sfx.click); toggleFlight() end)
+fabMenu.Activated:Connect(function() playOnce(sfx.click); setPanel(not state.panel) end)
+
+-- superman pose (R15). Runs after the animator so it overrides the default animation
+local poseAlpha = 0
+RunService.PreSimulation:Connect(function(dt)
+	if not (state.flying and rig) then poseAlpha = 0 return end
+	if rig.mode == "iron" then ironPose(dt) return end
+	if EXTRA[rig.mode] then extraPose(dt) return end
+	local fast = rig.root.AssemblyLinearVelocity.Magnitude > 20
+	poseAlpha += ((fast and 1 or 0.25) - poseAlpha) * math.min(dt * 6, 1)
+	local sway = math.sin(os.clock() * 2.2) * 4
+	local pose = {
+		RightShoulder = {172, 0, 6}, LeftShoulder = {-18, 0, -14},
+		RightHip = {-6 + sway, 0, 3}, LeftHip = {-6 - sway, 0, -3},
+		RightKnee = {-8, 0, 0}, LeftKnee = {-22, 0, 0},
+		RightElbow = {0, 0, 0}, LeftElbow = {10, 0, 0}, Neck = {fast and 35 or 0, 0, 0},
+	}
+	local t, breathe = os.clock(), math.sin(os.clock() * 1.8)
+	local side = math.clamp(rig.root.CFrame:VectorToObjectSpace(rig.root.AssemblyLinearVelocity).X / 4, -18, 18)
+	pose.Waist = {breathe * 2, 0, -side * 0.4}
+	pose.RightAnkle, pose.LeftAnkle = {-28, 0, 0}, {-22 + breathe * 4, 0, 0}
+	if rig.mode == "hero" and state.boost then -- both fists forward
+		pose.RightShoulder, pose.LeftShoulder = {174, 0, -5}, {174, 0, 5}
+		pose.LeftElbow, pose.RightKnee, pose.LeftKnee = {0, 0, 0}, {-3, 0, 0}, {-6, 0, 0}
+	elseif rig.mode == "hero" and not fast then -- relaxed hover, one knee up
+		pose.RightShoulder, pose.LeftShoulder = {8 + breathe * 4, 0, 20}, {8 + breathe * 4, 0, -20}
+		pose.RightElbow, pose.LeftElbow = {20, 0, 0}, {20, 0, 0}
+		pose.LeftHip, pose.LeftKnee = {28, 0, -3}, {-55, 0, 0}
+	elseif rig.mode == "rocket" then
+		local age = t - rig.started
+		pose.RightShoulder, pose.LeftShoulder = {-8 + breathe * 3, 0, 24 - side}, {-8 + breathe * 3, 0, -24 - side}
+		pose.RightElbow, pose.LeftElbow = {18, 0, 0}, {18, 0, 0}
+		pose.RightHip, pose.LeftHip = {-6 + sway * 2, 0, 3 - side}, {-6 - sway * 2, 0, -3 - side}
+		if rig.grounded and age < 1.7 then -- brace for ignition
+			pose.RightHip, pose.LeftHip = {30, 0, 8}, {30, 0, -8}
+			pose.RightKnee, pose.LeftKnee = {-55, 0, 0}, {-55, 0, 0}
+			pose.RightAnkle, pose.LeftAnkle = {24, 0, 0}, {24, 0, 0}
+			pose.Waist, pose.Neck = {-16, 0, 0}, {14, 0, 0}
+			pose.RightShoulder, pose.LeftShoulder = {-22, 0, 38}, {-22, 0, -38}
+		end
+	end
+	for name, a in pose do
+		local j = rig.joints[name]
+		if j and j.Parent then
+			j.Transform = j.Transform:Lerp(CFrame.Angles(math.rad(a[1]), math.rad(a[2]), math.rad(a[3])), poseAlpha)
+		end
+	end
+end)
+
+local speedHold, bank, fov, baseFov = 0, 0, 0, nil
+RunService:BindToRenderStep("MoneXFly", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local camera = workspace.CurrentCamera
+	local flying = state.flying and rig ~= nil
+	if flying and (rig.humanoid.Health <= 0 or not rig.root.Parent) then
+		stopFlight()
+		flying = false
+	end
+	local intensity, boosting = 0, false
+
+	if flying and rig.landing then
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = {rig.character}
+		params.RespectCanCollide = true
+		local hit = workspace:Raycast(rig.root.Position, Vector3.new(0, -2000, 0), params)
+		local stand = rig.humanoid.RigType == Enum.HumanoidRigType.R15
+			and rig.humanoid.HipHeight + rig.root.Size.Y / 2 or 3
+		rig.height = hit and hit.Distance - stand or 500
+		if rig.height < 0.3 then
+			local character, humanoid, root, joints = rig.character, rig.humanoid, rig.root, rig.joints
+			stopFlight()
+			flying = false
+			heroLanding(character, humanoid, root, joints)
+		end
+	end
+
+	if flying then
+		local move = aMove:GetState()
+		local vertical = aVertical:GetState() + (state.touchUp and 1 or 0) - (state.touchDown and 1 or 0)
+		local look, right = camera.CFrame.LookVector, camera.CFrame.RightVector
+		local dir = look * move.Y + right * move.X + Vector3.yAxis * vertical
+		if move.Magnitude < 0.1 and UserInputService.PreferredInput == Enum.PreferredInput.Touch then
+			local md = rig.humanoid.MoveDirection
+			local flat = Vector3.new(look.X, 0, look.Z)
+			if md.Magnitude > 0.1 and flat.Magnitude > 0.01 then
+				dir = look * md:Dot(flat.Unit) + right * md:Dot(right) + Vector3.yAxis * vertical
+			end
+		end
+		if dir.Magnitude > 1 then dir = dir.Unit end
+
+		-- holding speed up/down accelerates the change
+		local change = aSpeed:GetState()
+		if math.abs(change) > 0.5 then
+			speedHold += dt
+			setSpeed(state.speed + math.sign(change) * math.max(1, state.speed * dt * (0.4 + speedHold)))
+		else
+			speedHold = 0
+		end
+
+		boosting = (aBoost:GetState() or state.touchBoost) and dir.Magnitude > 0.1
+		if boosting and not state.boost then
+			playOnce(sfx.whoosh, 1.1)
+			kick(1)
+		end
+		state.boost = boosting
+
+		local target = dir * state.speed * (boosting and 2 or 1)
+		if aBrake:GetState() then target = Vector3.zero end
+		if dir.Magnitude < 0.05 then target = Vector3.new(0, math.sin(os.clock() * 2) * 1.2, 0) end
+		local response = aBrake:GetState() and 10 or (rig.mode == "rocket" and 2.5 or 4)
+
+		-- rocket launch: dock (0.8s) -> ignition on the ground -> lift-off
+		local age = os.clock() - rig.started
+		local launching
+		if rig.mode == "rocket" then
+			if age >= 0.8 and not rig.ignited then
+				rig.ignited = true
+				sfx.engine:Play()
+				sfx.burn:Play()
+				playOnce(sfx.ignite)
+				kick(1)
+			end
+			if age < 0.8 or (rig.grounded and age < 1.7) then
+				launching, target, response = age < 0.8 and "DOCKING" or "IGNITION", Vector3.zero, 12
+			elseif rig.grounded and age < 3 then
+				launching, target, response = "LIFT OFF", Vector3.new(0, 55, 0), 2.5
+			end
+			if launching then boosting = false end
+		elseif rig.mode == "iron" then
+			if age >= 0.85 and not rig.ignited then
+				rig.ignited = true
+				sfx.engine:Play()
+				sfx.burn:Play()
+				playOnce(sfx.ignite, 1.25)
+				kick(0.8)
+			end
+			if rig.grounded and age < 1.6 then
+				launching, target, response = age < 0.85 and "SUIT UP" or "IGNITION", Vector3.zero, 12
+			elseif rig.grounded and age < 3.4 then
+				-- slow, unsteady rise with a little drift
+				local t, w = os.clock(), rig.wobble or 0
+				launching, response = "BALANCING", 2.2
+				target = Vector3.new(math.noise(t * 1.6, 21) * 9 * w, 9, math.noise(t * 1.6, 22) * 9 * w)
+			end
+			if launching then boosting = false end
+		end
+		if rig.landing then
+			target, response, boosting = Vector3.new(0, -math.clamp(rig.height * 1.6, 3, 45), 0), 5, false
+			launching = "LANDING"
+		end
+		rig.velocity.VectorVelocity = rig.velocity.VectorVelocity:Lerp(target, 1 - math.exp(-dt * response))
+
+		local actual = rig.root.AssemblyLinearVelocity.Magnitude
+		intensity = math.clamp(actual / 300, 0, 1)
+		bank += (-move.X * math.rad(30) - bank) * math.min(dt * 5, 1)
+		state.rollTime = math.max(0, state.rollTime - dt)
+		local spin = state.rollTime > 0 and (1 - state.rollTime / 0.8) * math.pi * 2 or 0
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		local yaw = flatLook.Magnitude > 0.01 and CFrame.lookAt(Vector3.zero, flatLook) or rig.root.CFrame.Rotation
+		local lean = math.clamp(actual / 90, 0, 1) * math.clamp(move.Y, -0.3, 1)
+		local pitch = lean * (-math.rad(78) + math.asin(math.clamp(look.Y, -1, 1)))
+		local tiltX, tiltZ = 0, 0
+		if rig.mode == "iron" then
+			-- stays upright on the boots and only dives forward when really moving
+			pitch = -lean * math.rad(boosting and 68 or 32) + lean * math.asin(math.clamp(look.Y, -1, 1)) * 0.4
+			if rig.landing then pitch = 0 end
+			local t, w = os.clock(), rig.wobble or 0
+			tiltX, tiltZ = math.noise(t * 1.8, 31) * 0.3 * w, math.noise(t * 1.5, 32) * 0.3 * w
+		end
+		if EXTRA[rig.mode] then
+			pitch *= rig.mode == "wings" and 0.8 or rig.mode == "storm" and 0.55 or 0.12
+		end
+		rig.align.CFrame = yaw * CFrame.Angles(pitch + tiltX, 0, 0) * CFrame.Angles(0, spin, bank + tiltZ)
+
+		for _, item in rig.emitters do
+			item.e.Enabled = state.fire
+			item.e.Rate = item.rate * (0.35 + intensity + (boosting and 0.8 or 0))
+		end
+		for _, t in rig.trails do t.Enabled = state.fire and intensity > 0.15 end
+		rig.light.Brightness = state.fire and (1.5 + intensity * 2 + math.noise(os.clock() * 12, 0, 0)) or 0
+
+		if EXTRA[rig.mode] then
+			extraEffects(dt, intensity, boosting)
+		elseif rig.mode ~= "hero" then
+			local iron = rig.mode == "iron"
+			local throttle = not rig.ignited and 0
+				or (launching == "IGNITION" and 0.8) or ((launching == "BALANCING" or launching == "LIFT OFF") and 1.2)
+				or (launching == "LANDING" and 0.8) or (boosting and 1.5) or (dir.Magnitude > 0.05 and 1) or 0.6
+			engines(throttle * (1 + math.noise(os.clock() * 9, 5) * (rig.wobble or 0.1)), aBrake:GetState(), dt)
+			if rig.dust then
+				rig.dust.Enabled = state.fire and rig.ignited and ((rig.grounded and age < 2.3)
+					or (rig.landing and rig.height < 9)) or false
+			end
+			rig.light.Color = iron and Color3.fromRGB(170, 205, 255) or Color3.fromRGB(255, 140, 50)
+			rig.light.Brightness = state.fire and throttle * (3 + math.noise(os.clock() * 16, 0) * 2) or 0
+			sfx.engine.Volume = throttle * (iron and 0.6 or 1.3)
+			sfx.engine.PlaybackSpeed = (iron and 1.25 or 0.9) + throttle * 0.25
+			sfx.burn.Volume = throttle * (iron and 0.5 or 0.8)
+			pulse = math.max(pulse, throttle * 0.35)
+			if rig.grounded and not rig.landing then takeoffShot(camera, age) end
+			if launching == "IGNITION" and state.shake then
+				local t = os.clock() * 30
+				camera.CFrame *= CFrame.Angles(math.noise(t, 4) * 0.014, math.noise(t, 5) * 0.014, 0)
+			end
+		else
+			sfx.rumble.Volume = 0.2 + intensity * 0.6
+			sfx.rumble.PlaybackSpeed = 0.9 + intensity * 0.5
+			sfx.crackle.Volume = state.fire and (0.25 + intensity * 0.35) or 0
+		end
+		sfx.wind.Volume = intensity * 1.2
+		sfx.wind.PlaybackSpeed = 0.8 + intensity
+
+		status.Text = launching or boosting and "AFTERBURNER" or (aBrake:GetState() and "BRAKING" or "AIRBORNE")
+		if state.shake and intensity > 0.1 then
+			local s = intensity * (boosting and 0.006 or 0.0025)
+			local t = os.clock() * 18
+			camera.CFrame *= CFrame.Angles(math.noise(t, 1) * s, math.noise(t, 2) * s, math.noise(t, 3) * s)
+		end
+		if state.cinema then camera.CFrame *= CFrame.Angles(0, 0, bank * 0.3) end
+	end
+
+	-- field of view, colour grade and letterbox
+	baseFov = baseFov or camera.FieldOfView
+	local wanted = flying and state.cinema and (intensity * 14 + (boosting and 8 or 0)) or 0
+	if wanted > 0 or fov > 0.05 then
+		fov += (wanted - fov) * math.min(dt * 4, 1)
+		camera.FieldOfView = baseFov + fov
+	else
+		baseFov = camera.FieldOfView
+	end
+	local cine = flying and state.cinema
+	local ease = math.min(dt * 4, 1)
+	local barHeight = (cine and boosting) and 42 or 0
+	for _, bar in bars do
+		bar.Size = bar.Size:Lerp(UDim2.new(1, 0, 0, barHeight), ease)
+	end
+	grade.Contrast += ((cine and 0.12 or 0) - grade.Contrast) * ease
+	grade.Saturation += ((cine and 0.1 or 0) - grade.Saturation) * ease
+
+	-- vibration = decaying pulse + engine rumble
+	pulse = math.max(0, pulse - dt * 2.5)
+	local engine = flying and (intensity * 0.3 + (boosting and 0.35 or 0)) or 0
+	motor(math.max(pulse, engine), math.max(pulse * 0.6, flying and intensity * 0.2 or 0))
+
+	panelScale.Scale = math.min(1, camera.ViewportSize.Y / 600)
+end)
+
+player.CharacterRemoving:Connect(stopFlight)
+refreshDevice()
+setPanel(true)
