@@ -20,6 +20,7 @@ local DEFAULTS = { -- {নাম, ক্যাটাগরি, R15, R6, লু�
 
 local DARK, CARD, ACCENT = Color3.fromRGB(18, 18, 22), Color3.fromRGB(34, 34, 40), Color3.fromRGB(165, 165, 180)
 local current, items, category = nil, {}, "All"
+local flying = false
 local ADMINS = {10586192590} -- অ্যাডমিনদের UserId
 local isAdmin = (game.CreatorType == Enum.CreatorType.User and player.UserId == game.CreatorId)
 	or table.find(ADMINS, player.UserId) ~= nil
@@ -559,7 +560,7 @@ end
 
 local STEPPING = RunService.PreSimulation -- Animator-এর পরে চলে
 STEPPING:Connect(function(dt)
-	if mode == 0 or (current and current.IsPlaying) then return end
+	if flying or mode == 0 or (current and current.IsPlaying) then return end
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -819,4 +820,112 @@ do
 		if not panel.Visible then gui.PackWindow.Visible = false end
 	end)
 	gui.PackWindow.ZIndex = 5
+end
+
+-- 🚀 ফ্লাইট: D-Pad উপরে / F / FLY বাটন = চালু-বন্ধ
+-- বাম স্টিক = চলা, R2/Space = উপরে, L2/Ctrl = নিচে, L3/Shift = বুস্ট
+do
+	local UIS = game:GetService("UserInputService")
+	local PAD = Enum.UserInputType.Gamepad1
+	local controls = require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule")):GetControls()
+
+	local fly = button("FLY", stopBtn.Parent, UDim2.new(0.2, -4, 1, 0))
+	fly.LayoutOrder, fly.TextSize = 5, 13
+	for _, b in stopBtn.Parent:GetChildren() do
+		if b:IsA("TextButton") then b.Size = UDim2.new(0.2, -4, 1, 0) end
+	end
+
+	local velocity, gyro, attachment
+	local pose, blend = {}, 0
+
+	local function land()
+		flying = false
+		fly.BackgroundColor3 = CARD
+		for _, object in {velocity, gyro, attachment} do object:Destroy() end
+		velocity, gyro, attachment = nil, nil, nil
+		local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			humanoid.PlatformStand = false
+			humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end
+	end
+
+	local function toggleFly()
+		if flying then land() return end
+		if not isAdmin then return end
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not (humanoid and root) or humanoid.Sit or humanoid.Health <= 0 then return end
+		stop()
+		flying, blend = true, 0
+		table.clear(pose)
+		fly.BackgroundColor3 = ACCENT
+		humanoid.PlatformStand = true
+		attachment = make("Attachment", {}, root)
+		velocity = make("LinearVelocity", {Attachment0 = attachment, MaxForce = 1e6,
+			RelativeTo = Enum.ActuatorRelativeTo.World, VectorVelocity = Vector3.new(0, 8, 0)}, root)
+		gyro = make("AlignOrientation", {Attachment0 = attachment, Mode = Enum.OrientationAlignmentMode.OneAttachment,
+			MaxTorque = 1e6, Responsiveness = 25, CFrame = root.CFrame}, root)
+	end
+
+	fly.Activated:Connect(toggleFly)
+	UIS.InputBegan:Connect(function(input)
+		if UIS:GetFocusedTextBox() then return end
+		if input.KeyCode == Enum.KeyCode.DPadUp or input.KeyCode == Enum.KeyCode.F then toggleFly() end
+	end)
+	player.CharacterRemoving:Connect(function() if flying then land() end end)
+
+	local function down(key, padKey)
+		return (not UIS:GetFocusedTextBox() and UIS:IsKeyDown(key)) or UIS:IsGamepadButtonDown(PAD, padKey)
+	end
+
+	RunService.PreSimulation:Connect(function(dt)
+		if not flying then return end
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if not humanoid or humanoid.Health <= 0 then land() return end
+
+		local look = workspace.CurrentCamera.CFrame
+		local move = controls:GetMoveVector() -- স্টিক, কিবোর্ড, টাচ সব
+		local lift = (down(Enum.KeyCode.Space, Enum.KeyCode.ButtonR2) and 1 or 0)
+			- (down(Enum.KeyCode.LeftControl, Enum.KeyCode.ButtonL2) and 1 or 0)
+		local boost = down(Enum.KeyCode.LeftShift, Enum.KeyCode.ButtonL3)
+		local direction = look.RightVector * move.X - look.LookVector * move.Z + Vector3.new(0, lift, 0)
+		if direction.Magnitude > 1 then direction = direction.Unit end
+
+		velocity.VectorVelocity = velocity.VectorVelocity:Lerp(direction * (boost and 140 or 60), 1 - math.exp(-6 * dt))
+		local speed = velocity.VectorVelocity.Magnitude
+		blend += (math.clamp(speed / 55, 0, 1) - blend) * (1 - math.exp(-5 * dt))
+
+		local _, yaw = look:ToOrientation()
+		local pitch = math.asin(math.clamp(velocity.VectorVelocity.Y / math.max(speed, 1), -1, 1))
+		gyro.CFrame = CFrame.Angles(0, yaw, 0)
+			* CFrame.Angles((pitch - math.rad(75)) * blend, 0, -move.X * 0.45 * blend) -- কাত হয়ে বাঁক
+
+		if humanoid.RigType ~= Enum.HumanoidRigType.R15 then return end
+		local t = os.clock()
+		local wave, flutter = math.sin(t * 2), math.sin(t * 14) * blend
+		-- {ভেসে থাকা, দ্রুত ওড়া}
+		local poses = {
+			Waist = {A(wave * 3), A(8)},
+			Neck = {A(-wave * 2), A(48)},
+			RightShoulder = {A(10, 0, 28 + wave * 5), A(172, 0, 6)}, -- সুপারহিরো হাত
+			LeftShoulder = {A(10, 0, -28 - wave * 5), A(-18, 0, -14)},
+			RightElbow = {A(20), A(4)}, LeftElbow = {A(20), A(15)},
+			RightHip = {A(20 + wave * 4, 0, 4), A(-4 + flutter * 3)},
+			LeftHip = {A(-4 - wave * 4, 0, -4), A(-4 - flutter * 3)},
+			RightKnee = {A(-45 - wave * 6), A(-8 + flutter * 4)},
+			LeftKnee = {A(-12), A(-8 - flutter * 4)},
+			RightAnkle = {A(-20), A(-35)}, LeftAnkle = {A(-20), A(-35)},
+			Root = {CFrame.new(0, wave * 0.2, 0), CFrame.identity},
+		}
+		for _, joint in character:GetDescendants() do
+			local pair = (joint:IsA("Motor6D") or joint:IsA("AnimationConstraint")) and poses[joint.Name]
+			if pair then
+				pose[joint.Name] = (pose[joint.Name] or joint.Transform):Lerp(pair[1]:Lerp(pair[2], blend), 1 - math.exp(-12 * dt))
+				joint.Transform = pose[joint.Name]
+			end
+		end
+	end)
 end
