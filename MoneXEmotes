@@ -1,0 +1,380 @@
+--!nonstrict
+-- MoneX Emote Panel (single LocalScript, StarterPlayerScripts)
+local Players = game:GetService("Players")
+local AES = game:GetService("AvatarEditorService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+
+local player = Players.LocalPlayer
+local WHITE = Color3.new(1, 1, 1)
+local SMOKE = Color3.fromRGB(28, 30, 36)
+local GOLD = Color3.fromRGB(255, 214, 102)
+
+local function make(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in props do o[k] = v end
+	o.Parent = parent
+	return o
+end
+local function round(o, r) make("UICorner", {CornerRadius = r or UDim.new(1, 0)}, o) end
+local function stroke(o, t, w)
+	return make("UIStroke", {Color = WHITE, Transparency = t or 0.8, Thickness = w or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, o)
+end
+-- smoky glass: see-through tint, soft top reflection, thin white edge
+local function glass(o, transparency, radius)
+	o.BackgroundColor3 = WHITE
+	o.BackgroundTransparency = transparency
+	o.BorderSizePixel = 0
+	round(o, radius)
+	stroke(o, 0.78)
+	-- a UIGradient would also darken text, so text objects get a flat smoke tint
+	if o:IsA("TextButton") or o:IsA("TextBox") then o.BackgroundColor3 = SMOKE return end
+	make("UIGradient", {Rotation = 90, Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(110, 116, 130)),
+		ColorSequenceKeypoint.new(0.18, Color3.fromRGB(48, 51, 60)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 13, 17)),
+	})}, o)
+end
+local function button(parent, text, size, pos)
+	local b = make("TextButton", {Text = text, Size = size, Position = pos, TextColor3 = WHITE,
+		Font = Enum.Font.GothamBold, TextSize = 14, AutoButtonColor = false}, parent)
+	glass(b, 0.35)
+	local s = make("UIScale", {}, b)
+	local function to(v) TweenService:Create(s, TweenInfo.new(0.12), {Scale = v}):Play() end
+	b.MouseEnter:Connect(function() to(1.07) end)
+	b.MouseLeave:Connect(function() to(1) end)
+	return b
+end
+
+local gui = make("ScreenGui", {Name = "MoneXGui", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 20}, player:WaitForChild("PlayerGui"))
+
+-- floating icon: right side, a little below the top
+local icon = button(gui, "", UDim2.fromOffset(42, 42), UDim2.new(1, -14, 0, 90))
+icon.AnchorPoint = Vector2.new(1, 0)
+-- MoneX logo: white M joined with a gold X
+local function line(x1, y1, x2, y2, color)
+	local dx, dy = x2 - x1, y2 - y1
+	local f = make("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, BackgroundColor3 = color,
+		Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2), Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 2, 3),
+		Rotation = math.deg(math.atan2(dy, dx))}, icon)
+	round(f)
+end
+line(8, 29, 8, 14, WHITE)
+line(8, 14, 14, 22, WHITE)
+line(14, 22, 20, 14, WHITE)
+line(20, 14, 20, 29, WHITE)
+line(25, 14, 35, 29, GOLD)
+line(35, 14, 25, 29, GOLD)
+
+local panel = make("Frame", {Size = UDim2.fromOffset(320, 360), AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5), Visible = false, Active = true}, gui)
+glass(panel, 0.3, UDim.new(0, 26))
+local panelScale = make("UIScale", {}, panel)
+
+local header = make("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1, Active = true}, panel)
+make("TextLabel", {Text = "MoneX", Font = Enum.Font.GothamBlack, TextSize = 22, TextColor3 = WHITE,
+	TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(20, 0), Size = UDim2.new(0, 120, 1, 0), BackgroundTransparency = 1}, header)
+local close = button(header, "X", UDim2.fromOffset(34, 34), UDim2.new(1, -46, 0, 9))
+local blurBtn = button(header, "◐", UDim2.fromOffset(34, 34), UDim2.new(1, -86, 0, 9))
+local stopBtn = button(header, "■", UDim2.fromOffset(34, 34), UDim2.new(1, -126, 0, 9))
+local syncBtn = button(header, "SYNC", UDim2.fromOffset(34, 34), UDim2.new(1, -166, 0, 9))
+
+syncBtn.TextSize = 9
+local search = make("TextBox", {PlaceholderText = "Search emotes + Enter", Text = "", ClearTextOnFocus = false,
+	Size = UDim2.new(1, -32, 0, 34), Position = UDim2.fromOffset(16, 54), TextColor3 = WHITE,
+	PlaceholderColor3 = Color3.fromRGB(175, 178, 188), Font = Enum.Font.Gotham, TextSize = 14}, panel)
+glass(search, 0.55)
+
+local allTab = button(panel, "All Emotes", UDim2.new(0.5, -20, 0, 32), UDim2.fromOffset(16, 96))
+local favTab = button(panel, "★ Favorites", UDim2.new(0.5, -20, 0, 32), UDim2.new(0.5, 4, 0, 96))
+
+local grid = make("ScrollingFrame", {Position = UDim2.fromOffset(12, 138), Size = UDim2.new(1, -24, 1, -170),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = WHITE,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y}, panel)
+make("UIGridLayout", {CellSize = UDim2.fromOffset(68, 94), CellPadding = UDim2.fromOffset(4, 6),
+	HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder}, grid)
+make("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 8)}, grid)
+
+local status = make("TextLabel", {Position = UDim2.new(0, 16, 1, -28), Size = UDim2.new(1, -32, 0, 20),
+	BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(200, 203, 212), Font = Enum.Font.Gotham, TextSize = 12,
+	TextTruncate = Enum.TextTruncate.AtEnd, Text = ""}, panel)
+local function say(t) status.Text = t end
+
+-- state (kept across respawns because this script never resets)
+local favorites = {} -- [id] = name
+local known = {} -- [id] = name, every emote loaded so far
+local results = {} -- ids for the current search, in order
+local cards = {} -- [id] = {card, star}
+local showingFavs = false
+local pages, loading, finished = nil, false, false
+local generation = 0
+local currentTrack = nil
+
+local animIds = {} -- [emoteId] = animation id, learned on first play
+local busy = false
+
+local function stopEmote()
+	if currentTrack then currentTrack:Stop(0.2); currentTrack = nil end
+end
+
+-- Ask Roblox's Animate script to play the emote once to learn its animation id.
+-- It only accepts emotes while standing, so movement is paused for a moment.
+local function fetchAnimationId(id, char, hum, animator)
+	local desc = hum:FindFirstChildOfClass("HumanoidDescription")
+	local animate = char:FindFirstChild("Animate")
+	if not desc or not animate then return nil end
+	local normal = {}
+	for _, a in animate:GetDescendants() do
+		if a:IsA("Animation") then normal[a.AnimationId] = true end
+	end
+	local speed, power, height = hum.WalkSpeed, hum.JumpPower, hum.JumpHeight
+	hum.WalkSpeed, hum.JumpPower, hum.JumpHeight = 0, 0, 0
+	task.wait(0.25)
+	local animId
+	local conn = animator.AnimationPlayed:Connect(function(track)
+		local a = track.Animation
+		if a and not normal[a.AnimationId] then animId = a.AnimationId end
+	end)
+	local ok, played = pcall(function()
+		desc:AddEmote("MX_" .. id, id)
+		return hum:PlayEmoteAsync("MX_" .. id)
+	end)
+	if ok and played then
+		local started = os.clock()
+		while not animId and os.clock() - started < 2 do task.wait() end
+	else
+		warn("[MoneX] emote failed", id, played)
+	end
+	conn:Disconnect()
+	hum.WalkSpeed, hum.JumpPower, hum.JumpHeight = speed, power, height
+	if animId then
+		-- restart Animate so walking/idle stay normal underneath our own track
+		animate.Enabled = false
+		for _, track in animator:GetPlayingAnimationTracks() do track:Stop(0) end
+		animate.Enabled = true
+	end
+	return animId
+end
+
+local function playEmote(id, name)
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return end
+	if hum.RigType ~= Enum.HumanoidRigType.R15 then say("Emotes need an R15 avatar") return end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if not animator then say("Character still loading, try again") return end
+	if busy then return end
+	busy = true
+	stopEmote()
+	if not animIds[id] then animIds[id] = fetchAnimationId(id, char, hum, animator) end
+	busy = false
+	if not animIds[id] or player.Character ~= char then say("Could not play, tap again on the ground") return end
+	local anim = make("Animation", {AnimationId = animIds[id]})
+	local track = animator:LoadAnimation(anim)
+	track.Priority = Enum.AnimationPriority.Action4 -- stays on top of walk, run and jump
+	track.Looped = true -- only stops with the stop button or another emote
+	track:Play(0.2)
+	currentTrack = track
+	say("Playing: " .. name)
+end
+
+local function paintStar(id)
+	local c = cards[id]
+	if c then
+		c.star.Text = favorites[id] and "★" or "☆"
+		c.star.TextColor3 = favorites[id] and GOLD or WHITE
+	end
+end
+
+local render
+
+local function toggleFavorite(id)
+	local want = not favorites[id]
+	favorites[id] = want and known[id] or nil
+	paintStar(id)
+	if showingFavs then render() end
+	-- also save on the player's Roblox account so it survives rejoining
+	local ok, err = pcall(AES.PromptSetFavorite, AES, id, Enum.AvatarItemType.Asset, want)
+	if not ok then warn("[MoneX] account favorite:", err) end
+end
+
+local function createCard(id)
+	local name = known[id]
+	local card = make("Frame", {BackgroundTransparency = 1, Visible = false}, grid)
+	-- CD style disc
+	local disc = make("ImageButton", {Size = UDim2.fromOffset(60, 60), Position = UDim2.fromOffset(4, 2), AutoButtonColor = false}, card)
+	glass(disc, 0.4)
+	local art = make("ImageLabel", {Size = UDim2.new(1, -10, 1, -10), Position = UDim2.fromOffset(5, 5), BackgroundTransparency = 1,
+		Image = "rbxthumb://type=Asset&id=" .. id .. "&w=150&h=150"}, disc)
+	round(art)
+	stroke(art, 0.65)
+	make("TextLabel", {Text = name, Size = UDim2.new(1, 0, 0, 30), Position = UDim2.fromOffset(0, 64), BackgroundTransparency = 1,
+		TextColor3 = WHITE, Font = Enum.Font.GothamMedium, TextSize = 10, TextWrapped = true, TextTruncate = Enum.TextTruncate.AtEnd}, card)
+	local star = button(card, "☆", UDim2.fromOffset(22, 22), UDim2.fromOffset(46, 0))
+	star.TextSize = 14
+	star.ZIndex = 3
+	cards[id] = {card = card, star = star}
+	paintStar(id)
+	disc.Activated:Connect(function() playEmote(id, name) end)
+	star.Activated:Connect(function() toggleFavorite(id) end)
+end
+
+function render()
+	for _, c in cards do c.card.Visible = false end
+	local list = results
+	if showingFavs then
+		list = {}
+		local q = string.lower(search.Text)
+		for id, name in favorites do
+			if q == "" or string.find(string.lower(name), q, 1, true) then table.insert(list, id) end
+		end
+		table.sort(list, function(a, b) return favorites[a] < favorites[b] end)
+	end
+	for order, id in list do
+		if not cards[id] then createCard(id) end
+		cards[id].card.LayoutOrder = order
+		cards[id].card.Visible = true
+	end
+	allTab.TextColor3 = showingFavs and WHITE or GOLD
+	favTab.TextColor3 = showingFavs and GOLD or WHITE
+	say(showingFavs and (#list .. " favorites") or (#results .. " emotes loaded" .. (finished and "" or " • scroll for more")))
+end
+
+-- account favorite sync (asks permission once per session)
+local syncQueue, syncing, checked = {}, false, {}
+local function queueCheck(id)
+	if syncing and not checked[id] then checked[id] = true; table.insert(syncQueue, id) end
+end
+
+local function loadMore()
+	if loading or finished then return end
+	loading = true
+	local mine = generation
+	say("Loading emotes...")
+	local ok, items = pcall(function()
+		if not pages then
+			local p = CatalogSearchParams.new()
+			p.AssetTypes = {Enum.AvatarAssetType.EmoteAnimation}
+			p.SearchKeyword = search.Text
+			p.IncludeOffSale = true
+			p.Limit = 120
+			local found = AES:SearchCatalogAsync(p)
+			if mine ~= generation then return nil end
+			pages = found
+		else
+			if pages.IsFinished then return {} end
+			pages:AdvanceToNextPageAsync()
+		end
+		return pages:GetCurrentPage()
+	end)
+	if mine ~= generation then return end -- a newer search took over
+	loading = false
+	if not ok then warn("[MoneX] catalog:", items) say("Catalog busy, scroll or press Enter to retry") return end
+	for _, item in items do
+		if not table.find(results, item.Id) then
+			known[item.Id] = item.Name
+			table.insert(results, item.Id)
+			queueCheck(item.Id)
+		end
+	end
+	finished = pages.IsFinished
+	render()
+end
+
+local function newSearch()
+	generation += 1
+	pages, loading, finished = nil, false, false
+	table.clear(results)
+	grid.CanvasPosition = Vector2.zero
+	render()
+	loadMore()
+end
+
+local function startSync()
+	if syncing then say("Favorite sync already running") return end
+	say("Allow access to load your saved favorites")
+	local conn
+	conn = AES.PromptAllowInventoryReadAccessCompleted:Connect(function(result)
+		conn:Disconnect()
+		if result ~= Enum.AvatarPromptResult.Success then say("Sync cancelled") return end
+		syncing = true
+		for _, id in results do queueCheck(id) end
+		task.spawn(function()
+			while gui.Parent do
+				local id = table.remove(syncQueue, 1)
+				if id then
+					local ok, isFav = pcall(AES.GetFavoriteAsync, AES, id, Enum.AvatarItemType.Asset)
+					if ok and isFav then
+						favorites[id] = known[id]
+						paintStar(id)
+						if showingFavs then render() end
+					end
+					task.wait(0.2) -- stay under Roblox throttling
+				else
+					task.wait(1)
+				end
+			end
+		end)
+	end)
+	local ok, err = pcall(AES.PromptAllowInventoryReadAccess, AES)
+	if not ok then conn:Disconnect(); warn("[MoneX] sync:", err); say("Sync not available here") end
+end
+
+-- blur is screen-wide (Roblox cannot blur behind one frame only)
+local blur = make("BlurEffect", {Name = "MoneXBlur", Size = 0}, Lighting)
+local blurOn = true
+local function updateBlur()
+	TweenService:Create(blur, TweenInfo.new(0.25), {Size = (panel.Visible and blurOn) and 10 or 0}):Play()
+end
+
+local function setOpen(open)
+	panel.Visible = open
+	if open then
+		local vp = gui.AbsoluteSize
+		local s = math.min(1, (vp.X - 16) / 320, (vp.Y - 16) / 360)
+		panelScale.Scale = s * 0.92
+		TweenService:Create(panelScale, TweenInfo.new(0.22, Enum.EasingStyle.Back), {Scale = s}):Play()
+		if #results == 0 then task.spawn(loadMore) end
+	end
+	updateBlur()
+end
+
+icon.Activated:Connect(function() setOpen(not panel.Visible) end)
+close.Activated:Connect(function() setOpen(false) end)
+blurBtn.Activated:Connect(function() blurOn = not blurOn; updateBlur() end)
+stopBtn.Activated:Connect(stopEmote)
+syncBtn.Activated:Connect(startSync)
+allTab.Activated:Connect(function() showingFavs = false; grid.CanvasPosition = Vector2.zero; render() end)
+favTab.Activated:Connect(function() showingFavs = true; grid.CanvasPosition = Vector2.zero; render() end)
+search.FocusLost:Connect(function(enter)
+	if not enter then return end
+	if showingFavs then render() else task.spawn(newSearch) end
+end)
+grid:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+	if not showingFavs and grid.CanvasPosition.Y + grid.AbsoluteWindowSize.Y >= grid.AbsoluteCanvasSize.Y - 150 then
+		task.spawn(loadMore)
+	end
+end)
+
+-- drag the panel by its header (mouse and touch)
+local dragInput, dragStart, startPos
+header.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput, dragStart, startPos = input, input.Position, panel.Position
+	end
+end)
+UIS.InputChanged:Connect(function(input)
+	if dragInput and (input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)) then
+		local d = input.Position - dragStart
+		local screen = gui.AbsoluteSize
+		local x = math.clamp(startPos.X.Scale * screen.X + startPos.X.Offset + d.X, 40, screen.X - 40)
+		local y = math.clamp(startPos.Y.Scale * screen.Y + startPos.Y.Offset + d.Y, 40, screen.Y - 40)
+		panel.Position = UDim2.fromOffset(x, y)
+	end
+end)
+UIS.InputEnded:Connect(function(input)
+	if input == dragInput or (dragInput and input.UserInputType == Enum.UserInputType.MouseButton1) then dragInput = nil end
+end)
+
+player.CharacterAdded:Connect(function() currentTrack = nil end)
