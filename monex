@@ -838,20 +838,77 @@ do
 	local velocity, gyro, attachment
 	local pose, blend = {}, 0
 
+	local takeoffAt, launched, landing, crouchUntil, baseFov = 0, false, false, 0, 70
+	local trails, windPart, emitter = {}, nil, nil
+
+	local function sound(file, volume, pitch, looped)
+		local x = Instance.new("Sound")
+		x.SoundId = "rbxasset://sounds/" .. file
+		x.Volume, x.PlaybackSpeed, x.Looped = volume, pitch, looped or false
+		x.Parent = gui
+		x:Play()
+		if not looped then game:GetService("Debris"):AddItem(x, 4) end
+		return x
+	end
+	local wind
+
+	local function shockwave(position) -- ধাক্কার রিং
+		local ring = Instance.new("Part")
+		ring.Shape = Enum.PartType.Cylinder
+		ring.Anchored, ring.CanCollide, ring.CanQuery, ring.CanTouch = true, false, false, false
+		ring.Material, ring.Color, ring.Transparency = Enum.Material.Neon, Color3.new(1, 1, 1), 0.6
+		ring.Size = Vector3.new(0.2, 3, 3)
+		ring.CFrame = CFrame.new(position) * CFrame.Angles(0, 0, math.rad(90))
+		ring.Parent = workspace.CurrentCamera
+		TweenService:Create(ring, TweenInfo.new(0.6, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+			{Size = Vector3.new(0.2, 28, 28), Transparency = 1}):Play()
+		game:GetService("Debris"):AddItem(ring, 0.7)
+	end
+
+	local function addEffects(character)
+		for _, name in {"LeftHand", "RightHand", "LeftFoot", "RightFoot"} do
+			local limb = character:FindFirstChild(name)
+			if not limb then continue end
+			local a0 = make("Attachment", {Position = Vector3.new(0.25, 0, 0)}, limb)
+			local a1 = make("Attachment", {Position = Vector3.new(-0.25, 0, 0)}, limb)
+			local trail = make("Trail", {Attachment0 = a0, Attachment1 = a1, Lifetime = 0.45, LightEmission = 1,
+				Transparency = NumberSequence.new(0.5, 1), Enabled = false}, limb)
+			table.insert(trails, {trail = trail, a0 = a0, a1 = a1})
+		end
+		windPart = make("Part", {Size = Vector3.new(30, 18, 1), Transparency = 1, Anchored = true,
+			CanCollide = false, CanQuery = false, CanTouch = false}, workspace.CurrentCamera)
+		emitter = make("ParticleEmitter", {Rate = 0, Lifetime = NumberRange.new(0.35, 0.6),
+			Speed = NumberRange.new(90, 130), EmissionDirection = Enum.NormalId.Back,
+			Orientation = Enum.ParticleOrientation.VelocityParallel, LightEmission = 1,
+			Size = NumberSequence.new(0.35), Squash = NumberSequence.new(3),
+			Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(0.3, 0.6), NumberSequenceKeypoint.new(1, 1)})}, windPart)
+		wind = sound("action_falling.mp3", 0, 1, true)
+	end
+
 	local function land()
-		flying = false
+		flying, landing = false, false
+		for _, t in trails do t.trail:Destroy() t.a0:Destroy() t.a1:Destroy() end
+		table.clear(trails)
+		if windPart then windPart:Destroy() windPart = nil end
+		if wind then wind:Destroy() wind = nil end
+		TweenService:Create(workspace.CurrentCamera, TweenInfo.new(0.4), {FieldOfView = baseFov}):Play()
 		fly.BackgroundColor3 = CARD
 		for _, object in {velocity, gyro, attachment} do object:Destroy() end
 		velocity, gyro, attachment = nil, nil, nil
 		local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
 		if humanoid then
 			humanoid.PlatformStand = false
+			humanoid.CameraOffset = Vector3.zero
 			humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
 		end
 	end
 
 	local function toggleFly()
-		if flying then land() return end
+		if flying then -- আবার চাপলে সিনেমাটিক ল্যান্ডিং (বা বাতিল)
+			landing = not landing
+			return
+		end
 		if not isAdmin then return end
 		local character = player.Character
 		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -859,12 +916,15 @@ do
 		if not (humanoid and root) or humanoid.Sit or humanoid.Health <= 0 then return end
 		stop()
 		flying, blend = true, 0
+		takeoffAt, launched, landing = os.clock(), false, false
+		baseFov = workspace.CurrentCamera.FieldOfView
+		addEffects(character)
 		table.clear(pose)
 		fly.BackgroundColor3 = ACCENT
 		humanoid.PlatformStand = true
 		attachment = make("Attachment", {}, root)
 		velocity = make("LinearVelocity", {Attachment0 = attachment, MaxForce = 1e6,
-			RelativeTo = Enum.ActuatorRelativeTo.World, VectorVelocity = Vector3.new(0, 8, 0)}, root)
+			RelativeTo = Enum.ActuatorRelativeTo.World, VectorVelocity = Vector3.zero}, root)
 		gyro = make("AlignOrientation", {Attachment0 = attachment, Mode = Enum.OrientationAlignmentMode.OneAttachment,
 			MaxTorque = 1e6, Responsiveness = 25, CFrame = root.CFrame}, root)
 	end
@@ -880,11 +940,39 @@ do
 		return (not UIS:GetFocusedTextBox() and UIS:IsKeyDown(key)) or UIS:IsGamepadButtonDown(PAD, padKey)
 	end
 
+	local function crouch(character)
+		local bend = {LeftHip = A(75, 0, -8), RightHip = A(45, 0, 8), LeftKnee = A(-105), RightKnee = A(-90),
+			LeftAnkle = A(30), RightAnkle = A(40), Waist = A(-28), Neck = A(20),
+			LeftShoulder = A(-35, 0, -25), RightShoulder = A(35, 0, 15), RightElbow = A(30),
+			Root = CFrame.new(0, -0.9, 0)}
+		for _, joint in character:GetDescendants() do
+			if (joint:IsA("Motor6D") or joint:IsA("AnimationConstraint")) and bend[joint.Name] then
+				joint.Transform = joint.Transform:Lerp(bend[joint.Name], 0.85)
+			end
+		end
+	end
+
 	RunService.PreSimulation:Connect(function(dt)
-		if not flying then return end
+		if not flying then
+			if os.clock() < crouchUntil and player.Character then crouch(player.Character) end
+			return
+		end
 		local character = player.Character
 		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 		if not humanoid or humanoid.Health <= 0 then land() return end
+
+		local root = character:FindFirstChild("HumanoidRootPart")
+		if not root then land() return end
+
+		if not launched then -- লাফের আগে হাঁটু ভাঁজ
+			velocity.VectorVelocity = Vector3.zero
+			crouch(character)
+			if os.clock() - takeoffAt < 0.35 then return end
+			launched = true
+			velocity.VectorVelocity = Vector3.new(0, 90, 0)
+			sound("action_jump.mp3", 1, 0.6)
+			shockwave(root.Position - Vector3.new(0, 2.5, 0))
+		end
 
 		local look = workspace.CurrentCamera.CFrame
 		local move = controls:GetMoveVector() -- স্টিক, কিবোর্ড, টাচ সব
@@ -894,6 +982,22 @@ do
 		local direction = look.RightVector * move.X - look.LookVector * move.Z + Vector3.new(0, lift, 0)
 		if direction.Magnitude > 1 then direction = direction.Unit end
 
+		if landing then
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.FilterDescendantsInstances = {character, workspace.CurrentCamera}
+			local hit = workspace:Raycast(root.Position, Vector3.new(0, -500, 0), params)
+			local height = hit and root.Position.Y - hit.Position.Y or 500
+			if height < 4.5 then
+				sound("action_jump_land.mp3", 1.5, 0.7)
+				shockwave(hit and hit.Position + Vector3.new(0, 0.2, 0) or root.Position)
+				crouchUntil = os.clock() + 0.5
+				land()
+				return
+			end
+			direction = Vector3.new(0, -math.clamp(height / 25, 0.3, 1), 0)
+		end
+
 		velocity.VectorVelocity = velocity.VectorVelocity:Lerp(direction * (boost and 140 or 60), 1 - math.exp(-6 * dt))
 		local speed = velocity.VectorVelocity.Magnitude
 		blend += (math.clamp(speed / 55, 0, 1) - blend) * (1 - math.exp(-5 * dt))
@@ -902,6 +1006,17 @@ do
 		local pitch = math.asin(math.clamp(velocity.VectorVelocity.Y / math.max(speed, 1), -1, 1))
 		gyro.CFrame = CFrame.Angles(0, yaw, 0)
 			* CFrame.Angles((pitch - math.rad(75)) * blend, 0, -move.X * 0.45 * blend) -- কাত হয়ে বাঁক
+
+		-- 🎬 সিনেমাটিক ইফেক্ট: FOV, বাতাস, শব্দ, কাঁপুনি, ট্রেইল
+		local rush = math.clamp((speed - 25) / 100, 0, 1)
+		local camera = workspace.CurrentCamera
+		camera.FieldOfView += (baseFov + rush * 28 - camera.FieldOfView) * (1 - math.exp(-4 * dt))
+		windPart.CFrame = camera.CFrame * CFrame.new(0, 0, -35)
+		emitter.Rate = rush * 130
+		wind.Volume = 0.15 + rush * 1.5
+		wind.PlaybackSpeed = 0.8 + rush * 0.7
+		humanoid.CameraOffset = Vector3.new(math.noise(os.clock() * 18), math.noise(0, os.clock() * 18), 0) * rush * 0.5
+		for _, item in trails do item.trail.Enabled = speed > 45 end
 
 		if humanoid.RigType ~= Enum.HumanoidRigType.R15 then return end
 		local t = os.clock()
