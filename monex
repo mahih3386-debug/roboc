@@ -1,0 +1,822 @@
+-- EmoteMenu (LocalScript): StarterPlayer > StarterPlayerScripts
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local player = Players.LocalPlayer
+
+-- নিজের অ্যানিমেশন: {নাম, ক্যাটাগরি, R15 বা R6 অনুযায়ী ID, লুপ}
+local CUSTOM = {
+	-- {"My Dance", "Custom", 1234567890, true},
+}
+
+local DEFAULTS = { -- {নাম, ক্যাটাগরি, R15, R6, লুপ}
+	{"Dance 1", "Dance", 507771019, 182435998, true},
+	{"Dance 2", "Dance", 507776043, 182436842, true},
+	{"Dance 3", "Dance", 507777268, 182436935, true},
+	{"Wave", "Emote", 507770239, 128777973, false},
+	{"Point", "Emote", 507770453, 128853357, false},
+	{"Cheer", "Emote", 507770677, 129423030, false},
+	{"Laugh", "Emote", 507770818, 129423131, false},
+}
+
+local DARK, CARD, ACCENT = Color3.fromRGB(18, 18, 22), Color3.fromRGB(34, 34, 40), Color3.fromRGB(165, 165, 180)
+local current, items, category = nil, {}, "All"
+local ADMINS = {10586192590} -- অ্যাডমিনদের UserId
+local isAdmin = (game.CreatorType == Enum.CreatorType.User and player.UserId == game.CreatorId)
+	or table.find(ADMINS, player.UserId) ~= nil
+	or game:GetService("RunService"):IsStudio()
+local GOLD = Color3.fromRGB(255, 205, 90)
+local favs, favsLoaded = {}, false
+local favRemote = game:GetService("ReplicatedStorage"):WaitForChild("MoneXFav", 3) -- সার্ভার স্ক্রিপ্ট না থাকলে nil
+
+local function make(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in props do o[k] = v end
+	if o:IsA("GuiButton") or o:IsA("TextBox") or o:IsA("Frame") then
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 14)
+		corner.Parent = o
+		if o.BackgroundTransparency < 1 then -- স্মোকি গ্লাস
+			if props.BackgroundTransparency == nil then o.BackgroundTransparency = 0.45 end
+			local stroke = Instance.new("UIStroke")
+			stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			stroke.Color = Color3.new(1, 1, 1)
+			stroke.Transparency = 0.8
+			stroke.Parent = o
+			local shine = Instance.new("UIGradient")
+			shine.Rotation = 90
+			shine.Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(190, 190, 200))
+			shine.Parent = o
+		end
+	end
+	o.Parent = parent
+	return o
+end
+
+local function button(text, parent, size, pos)
+	return make("TextButton", {Text = text, Size = size, Position = pos or UDim2.new(),
+		BackgroundColor3 = CARD, TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.GothamMedium, TextSize = 14}, parent)
+end
+
+local gui = make("ScreenGui", {Name = "EmoteMenu", ResetOnSpawn = false}, player:WaitForChild("PlayerGui"))
+local toggle = button("✦", gui, UDim2.fromOffset(52, 52), UDim2.new(0, 12, 0.5, -26))
+toggle.TextSize = 24
+toggle.UICorner.CornerRadius = UDim.new(1, 0)
+
+local panel = make("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromScale(0.8, 0.8), BackgroundColor3 = DARK, BackgroundTransparency = 0.35, Active = true, Visible = false}, gui)
+make("UISizeConstraint", {MaxSize = Vector2.new(390, 500)}, panel)
+local scale = make("UIScale", {Scale = 0}, panel)
+
+-- উপরের হালকা গ্লসি রিফ্লেকশন
+local gloss = Instance.new("Frame")
+gloss.Size = UDim2.new(1, 0, 0.3, 0)
+gloss.BackgroundColor3 = Color3.new(1, 1, 1)
+gloss.BorderSizePixel = 0
+gloss.Parent = panel
+make("UICorner", {CornerRadius = UDim.new(0, 14)}, gloss)
+make("UIGradient", {Rotation = 90, Transparency = NumberSequence.new(0.88, 1)}, gloss)
+
+-- এই অংশ ধরে টানলে প্যানেল সরবে
+local header = make("Frame", {Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 1, Active = true}, panel)
+make("TextLabel", {Text = "✦  MoneX", Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(16, 0),
+	BackgroundTransparency = 1, TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold,
+	TextSize = 22, TextXAlignment = Enum.TextXAlignment.Left}, header)
+local close = button("✕", header, UDim2.fromOffset(32, 32), UDim2.new(1, -42, 0, 8))
+close.UICorner.CornerRadius = UDim.new(1, 0)
+
+local UserInputService = game:GetService("UserInputService")
+local dragInput, dragStart, startPos
+header.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput, dragStart, startPos = input, input.Position, panel.Position
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if not dragInput then return end
+	local mouse = dragInput.UserInputType == Enum.UserInputType.MouseButton1
+		and input.UserInputType == Enum.UserInputType.MouseMovement
+	if mouse or input == dragInput then
+		local delta, screen = input.Position - dragStart, gui.AbsoluteSize
+		local x = math.clamp(startPos.X.Offset + delta.X, -screen.X / 2 + 40, screen.X / 2 - 40)
+		local y = math.clamp(startPos.Y.Offset + delta.Y, -screen.Y / 2 + panel.AbsoluteSize.Y / 2, screen.Y / 2)
+		panel.Position = UDim2.new(0.5, x, 0.5, y)
+	end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
+		dragInput = nil
+	end
+end)
+
+local search = make("TextBox", {PlaceholderText = "Search...", Text = "", ClearTextOnFocus = false,
+	Size = UDim2.new(1, -20, 0, 36), Position = UDim2.fromOffset(10, 50), BackgroundColor3 = CARD,
+	TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.Gotham, TextSize = 14}, panel)
+
+local tabs = make("Frame", {Size = UDim2.new(1, -20, 0, 30), Position = UDim2.fromOffset(10, 94),
+	BackgroundTransparency = 1}, panel)
+make("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4),
+	SortOrder = Enum.SortOrder.LayoutOrder}, tabs)
+
+local list = make("ScrollingFrame", {Size = UDim2.new(1, -20, 1, -182), Position = UDim2.fromOffset(10, 132),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y}, panel)
+make("UIGridLayout", {CellSize = UDim2.new(0.5, -5, 0, 46), CellPadding = UDim2.fromOffset(6, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder}, list)
+
+local stopBtn = button("■  Stop", panel, UDim2.new(1, -20, 0, 36), UDim2.new(0, 10, 1, -44))
+
+local function stop()
+	if current then current:Stop(0.25) current = nil end
+end
+
+local more = button("Load more", list, UDim2.new())
+more.LayoutOrder = 1000000
+local pages, loading, playCatalog
+
+-- Players ট্যাব ফাঁকা থাকলে কারণ দেখাবে
+local note = button("", list, UDim2.new())
+note.TextSize = 11
+note.TextWrapped = true
+note.LayoutOrder = -1
+
+local function filter()
+	more.Visible = category == "Catalog"
+	local others = #Players:GetPlayers() - 1
+	note.Visible = category == "Players" and (not isAdmin or others < 1)
+	note.Text = not isAdmin and ("অ্যাডমিন নন. ID: " .. player.UserId) or "আর কোনো প্লেয়ার নেই"
+	local q = search.Text:lower()
+	for _, item in items do
+		item.button.Visible = ((category == "All" and item.category ~= "Players") or item.category == category or (category == "Fav" and favs[item.key] ~= nil))
+			and item.name:lower():find(q, 1, true) ~= nil
+	end
+end
+
+local tabButtons = {}
+for i, name in {"All", "Fav", "Dance", "Emote", "Custom", "Catalog", "Players"} do
+	local tab = button(name == "Fav" and "★" or name == "Players" and "👥" or name, tabs, UDim2.new(1 / 7, -4, 1, 0))
+	tab.TextSize = 12
+	tab.LayoutOrder = i
+	tabButtons[name] = tab
+	tab.Activated:Connect(function()
+		category = name
+		for n, t in tabButtons do
+			TweenService:Create(t, TweenInfo.new(0.2), {BackgroundColor3 = n == name and ACCENT or CARD}):Play()
+		end
+		filter()
+		if name == "Catalog" and not pages then more.Text = "Loading..." task.spawn(function() playCatalog() end) end
+	end)
+end
+tabButtons.All.BackgroundColor3 = ACCENT
+
+local function addStar(item, id)
+	item.button.TextWrapped = true
+	item.button.TextScaled = false
+	item.button.TextSize = 12
+	local star = Instance.new("TextButton")
+	star.Size = UDim2.fromOffset(24, 24)
+	star.Position = UDim2.new(1, -25, 0, 0)
+	star.BackgroundTransparency = 1
+	star.TextSize = 18
+	star.Parent = item.button
+	local function paint()
+		star.Text = favs[item.key] and "★" or "☆"
+		star.TextColor3 = favs[item.key] and GOLD or Color3.new(1, 1, 1)
+	end
+	paint()
+	local busy = false
+	star.Activated:Connect(function()
+		if busy or (favRemote and not favsLoaded) then return end
+		busy = true
+		local entry = not favs[item.key] and {n = item.name, id = id} or false
+		local ok, saved = true, true -- সার্ভার ছাড়া: শুধু ক্লায়েন্টের মেমোরিতে
+		if favRemote then
+			ok, saved = pcall(favRemote.InvokeServer, favRemote, "set", item.key, entry)
+		end
+		if ok and saved then
+			favs[item.key] = entry or nil
+			paint()
+			filter()
+		end
+		busy = false
+	end)
+end
+
+local viewConn
+local function viewSelf()
+	if viewConn then viewConn:Disconnect() viewConn = nil end
+	local camera = workspace.CurrentCamera
+	local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if humanoid then camera.CameraSubject = humanoid end
+end
+
+local openMini -- নিচের ছোট ভিউ উইন্ডো
+
+local function addPlayer(target)
+	if not isAdmin or target == player then return end
+	local b = button("", list, UDim2.new())
+	local photo = Instance.new("ImageLabel") -- প্রোফাইল ছবি
+	photo.Size = UDim2.fromOffset(36, 36)
+	photo.Position = UDim2.fromOffset(4, 5)
+	photo.BackgroundTransparency = 1
+	photo.Image = "rbxthumb://type=AvatarHeadShot&id=" .. target.UserId .. "&w=150&h=150"
+	photo.Parent = b
+	Instance.new("UICorner", photo).CornerRadius = UDim.new(1, 0)
+	local info = Instance.new("TextLabel")
+	info.Size = UDim2.new(1, -78, 1, 0)
+	info.Position = UDim2.fromOffset(43, 0)
+	info.BackgroundTransparency = 1
+	info.TextColor3 = Color3.new(1, 1, 1)
+	info.Font = Enum.Font.GothamMedium
+	info.TextSize = 11
+	info.TextXAlignment = Enum.TextXAlignment.Left
+	info.TextTruncate = Enum.TextTruncate.AtEnd
+	info.Text = target.DisplayName .. "\n@" .. target.Name
+	info.Parent = b
+	table.insert(items, {name = target.DisplayName .. " " .. target.Name, category = "Players",
+		button = b, key = "p:" .. target.UserId})
+	b.Activated:Connect(function() -- নামে চাপলে ভিউ
+		local humanoid = target.Character and target.Character:FindFirstChildOfClass("Humanoid")
+		if not humanoid then return end
+		viewSelf()
+		workspace.CurrentCamera.CameraSubject = humanoid
+		-- রিসেট করলেও ভিউ চলতে থাকবে
+		viewConn = target.CharacterAdded:Connect(function(character)
+			workspace.CurrentCamera.CameraSubject = character:WaitForChild("Humanoid")
+		end)
+	end)
+	local tp = button("TP", b, UDim2.fromOffset(30, 22), UDim2.new(1, -33, 0, 3))
+	tp.TextSize = 11
+	local mini = button("▣", b, UDim2.fromOffset(30, 18), UDim2.new(1, -33, 0, 26))
+	mini.Activated:Connect(function() openMini(target) end)
+	tp.Activated:Connect(function()
+		local mine, theirs = player.Character, target.Character
+		if mine and theirs and theirs:FindFirstChild("HumanoidRootPart") then
+			mine:PivotTo(theirs.HumanoidRootPart.CFrame * CFrame.new(0, 0, 4))
+			viewSelf()
+		end
+	end)
+	filter()
+end
+
+Players.PlayerAdded:Connect(addPlayer)
+Players.PlayerRemoving:Connect(function(target)
+	for i = #items, 1, -1 do
+		if items[i].key == "p:" .. target.UserId then
+			items[i].button:Destroy()
+			table.remove(items, i)
+		end
+	end
+	viewSelf()
+	task.defer(filter)
+end)
+
+local function build(character)
+	current = nil
+	for _, item in items do item.button:Destroy() end
+	table.clear(items)
+	pages, loading = nil, false
+
+	local humanoid = character:WaitForChild("Humanoid")
+	local animator = humanoid:WaitForChild("Animator")
+	local r15 = humanoid.RigType == Enum.HumanoidRigType.R15
+
+	local function add(name, cat, id, looped)
+		local b = button(name, list, UDim2.new())
+		b.LayoutOrder = #items + 1
+		local item = {name = name, category = cat, button = b, key = cat .. ":" .. name}
+		table.insert(items, item)
+		addStar(item, id)
+		b.Activated:Connect(function()
+			stop()
+			local anim = make("Animation", {AnimationId = "rbxassetid://" .. id})
+			local ok, track = pcall(animator.LoadAnimation, animator, anim)
+			if not ok then warn("Load failed:", name) return end
+			track.Priority = Enum.AnimationPriority.Action
+			track.Looped = looped
+			track:Play(0.25)
+			current = track
+		end)
+	end
+
+	-- Marketplace ইমোট (শুধু R15)
+	local function addCatalog(info)
+		local key = "c:" .. info.Id
+		for _, item in items do
+			if item.key == key then return end
+		end
+		local b = button(info.Name, list, UDim2.new())
+		b.LayoutOrder = #items + 1
+		local item = {name = info.Name, category = "Catalog", button = b, key = key}
+		table.insert(items, item)
+		addStar(item, info.Id)
+		b.Activated:Connect(function()
+			stop()
+			local emote = "cat_" .. info.Id
+			local conn
+			conn = animator.AnimationPlayed:Connect(function(track)
+				current = track
+				conn:Disconnect()
+			end)
+			local ok, played = pcall(function()
+				humanoid.HumanoidDescription:AddEmote(emote, info.Id)
+				return humanoid:PlayEmote(emote)
+			end)
+			if not (ok and played) then
+				conn:Disconnect()
+				warn("Play failed:", info.Name, played)
+			end
+		end)
+	end
+
+	playCatalog = function()
+		if loading then return end
+		if not r15 then more.Text = "R15 avatar লাগবে" return end
+		loading, more.Text = true, "Loading..."
+		local mine = items
+		local ok, err = pcall(function()
+			if not pages then
+				local params = CatalogSearchParams.new()
+				params.AssetTypes = {Enum.AvatarAssetType.EmoteAnimation}
+				params.SearchKeyword = search.Text
+				params.IncludeOffSale = true
+				pages = game:GetService("AvatarEditorService"):SearchCatalogAsync(params)
+			elseif not pages.IsFinished then
+				pages:AdvanceToNextPageAsync()
+			else
+				return
+			end
+			if humanoid.Parent ~= player.Character then return end
+			for _, info in pages:GetCurrentPage() do addCatalog(info) end
+		end)
+		loading = false
+		if not ok then warn(err) end
+		more.Text = not ok and "Retry" or (pages and pages.IsFinished) and "No more" or "Load more"
+		filter()
+	end
+
+	-- সেভ করা ফেভারিট লোড
+	if not favsLoaded and favRemote then
+		local ok, result = pcall(favRemote.InvokeServer, favRemote, "get")
+		if ok and result then favs, favsLoaded = result, true end
+	end
+	if r15 then
+		for key, entry in favs do
+			if key:sub(1, 2) == "c:" then addCatalog({Id = entry.id, Name = entry.n}) end
+		end
+	end
+
+	for _, other in Players:GetPlayers() do addPlayer(other) end
+
+	for _, d in DEFAULTS do add(d[1], d[2], r15 and d[3] or d[4], d[5]) end
+	for _, c in CUSTOM do add(c[1], c[2], c[3], c[4]) end
+
+	humanoid.Running:Connect(function(speed)
+		if speed > 1 then stop() end
+	end)
+	filter()
+end
+
+-- পুরো 3D দৃশ্যে হালকা ব্লার (Roblox শুধু প্যানেলের পেছনে ব্লার করতে পারে না)
+local blur = Instance.new("BlurEffect")
+blur.Name = "EmoteMenuBlur"
+blur.Size = 0
+blur.Parent = game:GetService("Lighting")
+
+-- ঘুরতে থাকা ঝলমলে বর্ডার
+local function glow(stroke)
+	stroke.Thickness, stroke.Transparency = 2, 0
+	local g = Instance.new("UIGradient")
+	g.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+		ColorSequenceKeypoint.new(0.3, Color3.fromRGB(60, 60, 75)),
+		ColorSequenceKeypoint.new(0.6, GOLD),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(90, 90, 110)),
+	})
+	g.Parent = stroke
+	TweenService:Create(g, TweenInfo.new(5, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
+		{Rotation = 360}):Play()
+end
+glow(panel.UIStroke)
+glow(toggle.UIStroke)
+
+local open = false
+local function toggleMenu()
+	open = not open
+	if open then panel.Visible = true end
+	local tween = TweenService:Create(scale,
+		TweenInfo.new(0.25, Enum.EasingStyle.Back, open and Enum.EasingDirection.Out or Enum.EasingDirection.In),
+		{Scale = open and 1 or 0})
+	tween:Play()
+	TweenService:Create(blur, TweenInfo.new(0.25), {Size = open and 8 or 0}):Play()
+	tween.Completed:Connect(function()
+		if not open then panel.Visible = false end
+	end)
+end
+toggle.Activated:Connect(toggleMenu)
+close.Activated:Connect(toggleMenu)
+
+search:GetPropertyChangedSignal("Text"):Connect(filter)
+more.Activated:Connect(function() if playCatalog then playCatalog() end end)
+
+-- Catalog ট্যাবে Enter চাপলে পুরো স্টোরে সার্চ হবে
+search.FocusLost:Connect(function(enter)
+	if not (enter and category == "Catalog") or loading then return end
+	for i = #items, 1, -1 do
+		if items[i].category == "Catalog" and not favs[items[i].key] then
+			items[i].button:Destroy()
+			table.remove(items, i)
+		end
+	end
+	pages = nil
+	playCatalog()
+end)
+stopBtn.Activated:Connect(function()
+	stop()
+	viewSelf()
+end)
+player.CharacterAdded:Connect(build)
+if player.Character then build(player.Character) end
+
+-- 📻 MoneX রেডিও: নিজে অন করলে তবেই কথা যায় ও শোনা যায়
+local mic = button("MIC", gui, UDim2.fromOffset(52, 52), UDim2.new(0, 12, 0.5, 34))
+mic.UICorner.CornerRadius = UDim.new(1, 0)
+local status = make("TextLabel", {Text = "", Visible = false, AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.new(0.8, 0, 0, 44), BackgroundColor3 = DARK,
+	BackgroundTransparency = 0.3, TextColor3 = Color3.new(1, 1, 1), TextSize = 12, TextWrapped = true,
+	Font = Enum.Font.GothamMedium}, gui)
+
+task.spawn(function()
+	local radio = game:GetService("ReplicatedStorage"):WaitForChild("MoneXRadio", 10)
+	if not radio then mic.Text = "N/A" return end
+	local on = false
+	radio.OnClientEvent:Connect(function(names, ids)
+		on = ids[tostring(player.UserId)] == true
+		mic.BackgroundColor3 = on and Color3.fromRGB(210, 55, 65) or CARD
+		status.Visible = on
+		status.Text = "🔴 আপনার কথা রেডিওতে যাচ্ছে\nরেডিওতে: " .. table.concat(names, ", ")
+	end)
+	mic.Activated:Connect(function()
+		radio:FireServer(not on)
+	end)
+end)
+
+-- ▣ ছোট ভিউ উইন্ডো: নিজের ক্যামেরা ও কন্ট্রোল আগের মতোই থাকবে
+local RunService = game:GetService("RunService")
+local window = make("Frame", {AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -12, 1, -110),
+	Size = UDim2.fromOffset(220, 150), BackgroundColor3 = DARK, Active = true, Visible = false}, gui)
+Instance.new("UIDragDetector", window) -- টেনে সরানো যাবে
+local view = Instance.new("ViewportFrame")
+view.Size = UDim2.new(1, -8, 1, -8)
+view.Position = UDim2.fromOffset(4, 4)
+view.BackgroundColor3 = Color3.fromRGB(110, 150, 190)
+view.BackgroundTransparency = 0.2
+view.Parent = window
+local world = Instance.new("WorldModel", view)
+local camera = Instance.new("Camera", view)
+view.CurrentCamera = camera
+local closeMini = button("✕", window, UDim2.fromOffset(26, 26), UDim2.new(1, -30, 0, 4))
+
+local watching, copies, lastScan = nil, {}, 0
+
+local function clear()
+	for _, copy in copies do copy:Destroy() end
+	table.clear(copies)
+end
+
+local function scan(root)
+	local params = OverlapParams.new()
+	params.MaxParts = 400
+	local seen = {}
+	for _, part in workspace:GetPartBoundsInRadius(root.Position, 45, params) do
+		if part:IsA("Terrain") or part.Transparency >= 1 then continue end
+		seen[part] = true
+		if not copies[part] then
+			local archivable = part.Archivable
+			part.Archivable = true
+			local copy = part:Clone()
+			part.Archivable = archivable
+			for _, child in copy:GetChildren() do
+				if not (child:IsA("DataModelMesh") or child:IsA("Decal") or child:IsA("SurfaceAppearance")) then
+					child:Destroy()
+				end
+			end
+			copy.Anchored = true
+			copy.Parent = world
+			copies[part] = copy
+		end
+	end
+	for part, copy in copies do
+		if not seen[part] then
+			copy:Destroy()
+			copies[part] = nil
+		end
+	end
+end
+
+openMini = function(target)
+	clear()
+	watching, lastScan = target, 0
+	window.Visible = true
+end
+
+local function closeWindow()
+	watching, window.Visible = nil, false
+	clear()
+end
+closeMini.Activated:Connect(closeWindow)
+
+RunService.RenderStepped:Connect(function()
+	if not watching then return end
+	if not watching.Parent then closeWindow() return end
+	local root = watching.Character and watching.Character:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+	if os.clock() - lastScan > 1 then
+		lastScan = os.clock()
+		scan(root)
+	end
+	for part, copy in copies do
+		if part.Parent then copy.CFrame = part.CFrame end
+	end
+	camera.CFrame = CFrame.lookAt((root.CFrame * CFrame.new(0, 5, 12)).Position, root.Position + Vector3.new(0, 1, 0))
+end)
+
+-- 🕺 কোড দিয়ে বানানো অ্যানিমেশন প্যাক (R15, শুধু আপনার স্ক্রিনে দেখা যায়)
+local packButton = button("ANIM", gui, UDim2.fromOffset(52, 52), UDim2.new(0, 12, 0.5, 94))
+packButton.UICorner.CornerRadius = UDim.new(1, 0)
+local mode, phase, pose = 0, 0, {} -- 0 = বন্ধ, 1 = কুল, 2 = জম্বি, 3 = সোয়াগ
+
+packButton.Activated:Connect(function()
+	mode = (mode + 1) % 4
+	table.clear(pose)
+	packButton.Text = ({"ANIM", "COOL", "ZOMB", "SWAG"})[mode + 1]
+	packButton.BackgroundColor3 = ({CARD, ACCENT, Color3.fromRGB(80, 130, 60), Color3.fromRGB(190, 140, 40)})[mode + 1]
+end)
+
+local function A(x, y, z)
+	return CFrame.Angles(math.rad(x), math.rad(y or 0), math.rad(z or 0))
+end
+
+local STEPPING = RunService.PreSimulation -- Animator-এর পরে চলে
+STEPPING:Connect(function(dt)
+	if mode == 0 or (current and current.IsPlaying) then return end
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not (humanoid and root) or humanoid.RigType ~= Enum.HumanoidRigType.R15
+		or humanoid.FloorMaterial == Enum.Material.Air or humanoid.Sit then
+		return
+	end
+
+	local v = root.AssemblyLinearVelocity
+	local speed = Vector3.new(v.X, 0, v.Z).Magnitude
+	local t = os.clock()
+	local target
+
+	if mode == 2 then -- 🧟 জম্বি
+		local twitch = math.noise(t * 7, 0.5) -- হঠাৎ ঝাঁকুনি
+		local jerk = math.max(math.noise(t * 1.3, 9.5) - 0.2, 0) * 3
+		local sway = math.sin(t * 1.4)
+		local walking = speed >= 1
+		if walking then phase += dt * speed * 0.45 end
+		local s = walking and math.sin(phase) or 0
+		local lift = walking and math.max(math.cos(phase), 0) or 0
+		target = {
+			Root = A(-6, sway * 6 + s * 8, sway * 5 + s * 7)
+				+ Vector3.new(0, walking and -0.15 - math.abs(s) * 0.12 or -0.1, 0),
+			Waist = A(-22 + sway * 3, -s * 8, 6 + twitch * 8),
+			Neck = A(12 + twitch * 15, sway * 12 + jerk * 35, 22 + jerk * 20),
+			-- সামনে বাড়ানো ঝুলন্ত হাত
+			LeftShoulder = A(88 + sway * 7 + twitch * 8, 0, -6),
+			RightShoulder = A(68 - sway * 9 - twitch * 10, 0, 12),
+			LeftElbow = A(14 + jerk * 25), RightElbow = A(38 + twitch * 15),
+			LeftWrist = A(-35 + twitch * 30), RightWrist = A(-50 - twitch * 25, 0, 20),
+			-- খোঁড়া পা: ডান পা টেনে টেনে চলে
+			LeftHip = A(s * 30, 0, -5), RightHip = A(-s * 12 + 4, -15, 9),
+			LeftKnee = A(-10 - lift * 45), RightKnee = A(-18),
+			LeftAnkle = A(s * 8), RightAnkle = A(-10, 0, 14),
+		}
+	elseif mode == 3 and speed < 1 then -- 😎 সোয়াগ: দাঁড়ানো (র‍্যাপ স্টাইল)
+		local beat = math.abs(math.sin(t * math.pi * 1.5)) -- প্রায় 90 BPM
+		local side = math.sin(t * math.pi * 0.75)
+		local flow = math.sin(t * math.pi * 3)
+		target = {
+			Root = A(0, side * 12, side * 4) + Vector3.new(0, -beat * 0.15, 0),
+			Waist = A(5, -side * 10, -side * 5),
+			Neck = A(-beat * 14 + 8, side * 10, -side * 6), -- তালে তালে মাথা
+			LeftShoulder = A(25 + flow * 8, 0, -22),
+			RightShoulder = A(65 + flow * 22, 0, 18 + side * 12),
+			LeftElbow = A(65), RightElbow = A(70 + flow * 30),
+			RightWrist = A(flow * 25, 0, -15),
+			LeftHip = A(beat * 6, 12, -10), RightHip = A(beat * 6, -12, 10),
+			LeftKnee = A(-beat * 14), RightKnee = A(-beat * 14),
+		}
+	elseif mode == 3 then -- 😎 সোয়াগ: হাঁটা
+		phase += dt * speed * 0.42
+		local s, c = math.sin(phase), math.cos(phase)
+		target = {
+			Root = A(0, s * 12, s * 6) + Vector3.new(0, math.abs(c) * 0.18 - 0.12, 0),
+			Waist = A(7, -s * 16, -s * 7), -- বুক ফুলিয়ে
+			Neck = A(6 - math.abs(c) * 8, s * 6, s * 5),
+			LeftShoulder = A(-s * 38, 0, -18), RightShoulder = A(s * 38, 0, 18),
+			LeftElbow = A(22 + math.max(-s, 0) * 30), RightElbow = A(22 + math.max(s, 0) * 30),
+			LeftHip = A(s * 32, 8, -6), RightHip = A(-s * 32, -8, 6),
+			LeftKnee = A(-6 - math.max(c, 0) * 55), RightKnee = A(-6 - math.max(-c, 0) * 55),
+			LeftAnkle = A(s * 10), RightAnkle = A(-s * 10),
+		}
+	elseif speed < 1 then -- দাঁড়ানো: শ্বাস, ভর বদল, চারপাশে তাকানো
+		local breath, shift = math.sin(t * 1.8), math.sin(t * 0.5)
+		target = {
+			Root = A(0, shift * 4, shift * 2),
+			Waist = A(breath * 1.5 - 1, -shift * 3, -shift * 2),
+			Neck = A(-breath, math.sin(t * 0.37) * 18),
+			LeftShoulder = A(breath * 2, 0, -8 - breath * 1.5),
+			RightShoulder = A(breath * 2, 0, 8 + breath * 1.5),
+			LeftElbow = A(12), RightElbow = A(12),
+			LeftHip = A(0, 0, -4 - shift * 2), RightHip = A(2, -6, 4 - shift * 2),
+			LeftKnee = A(-2), RightKnee = A(-6), LeftAnkle = A(2), RightAnkle = A(4),
+		}
+	else -- হাঁটা ও দৌড়
+		local run = math.clamp((speed - 10) / 8, 0, 1)
+		phase += dt * speed * (0.55 - run * 0.1)
+		local s, c = math.sin(phase), math.cos(phase)
+		local leg, arm = 32 + run * 18, 24 + run * 26
+		target = {
+			Root = A(0, s * 6) + Vector3.new(0, math.abs(c) * (0.1 + run * 0.15) - 0.08, 0),
+			Waist = A(-4 - run * 12, -s * 10),
+			Neck = A(2 + run * 8, s * 4),
+			LeftShoulder = A(-s * arm, 0, -7), RightShoulder = A(s * arm, 0, 7),
+			LeftElbow = A(18 + run * 55 + math.max(-s, 0) * 20),
+			RightElbow = A(18 + run * 55 + math.max(s, 0) * 20),
+			LeftHip = A(s * leg), RightHip = A(-s * leg),
+			LeftKnee = A(-8 - math.max(c, 0) * (55 + run * 35)),
+			RightKnee = A(-8 - math.max(-c, 0) * (55 + run * 35)),
+			LeftAnkle = A(s * 10), RightAnkle = A(-s * 10),
+		}
+	end
+
+	local alpha = 1 - math.exp(-14 * dt) -- মসৃণ পরিবর্তন
+	for _, joint in character:GetDescendants() do
+		if (joint:IsA("Motor6D") or joint:IsA("AnimationConstraint")) and target[joint.Name] then
+			pose[joint.Name] = (pose[joint.Name] or joint.Transform):Lerp(target[joint.Name], alpha)
+			joint.Transform = pose[joint.Name]
+		end
+	end
+end)
+
+-- 🎒 Roblox অ্যানিমেশন প্যাক: পুরো প্যাক বা আলাদা আলাদা মিক্স করে
+do
+	local STATES = {"idle", "walk", "run", "jump", "fall", "climb"}
+	-- {নাম, idle1, idle2, walk, run, jump, fall, climb} — নতুন প্যাক এখানে যোগ করা যাবে
+	local PACKS = {
+		{"Zombie", 616158929, 616160636, 616168032, 616163682, 616161997, 616157476, 616156119},
+		{"Ninja", 656117400, 656118341, 656121766, 656118852, 656117878, 656115606, 656114359},
+		{"Robot", 616088211, 616089559, 616095330, 616091570, 616090535, 616087089, 616086039},
+		{"Levitation", 616006778, 616008087, 616013216, 616010382, 616008936, 616005863, 616003713},
+		{"Superhero", 616111295, 616113536, 616122287, 616117076, 616115533, 616108001, 616104706},
+		{"Cartoony", 742637544, 742638445, 742640026, 742638842, 742637942, 742637151, 742636889},
+		{"Mage", 707742142, 707855907, 707897309, 707861613, 707853694, 707829716, 707826056},
+		{"Stylish", 616136790, 616138447, 616146177, 616140816, 616139451, 616134815, 616133594},
+		{"Toy", 782841498, 782845736, 782843345, 782842708, 782847020, 782846423, 782843869},
+		{"Werewolf", 1083195517, 1083214717, 1083178339, 1083216690, 1083218792, 1083189019, 1083182000},
+		{"Elder", 845397899, 845400520, 845403856, 845386501, 845398858, 845396048, 845392038},
+		{"Vampire", 1083445855, 1083450166, 1083473930, 1083462077, 1083455352, 1083443587, 1083439238},
+	}
+	local COLUMN = {idle = 2, walk = 4, run = 5, jump = 6, fall = 7, climb = 8}
+	local choice = {} -- state -> প্যাক নম্বর বা নিজের ID (স্ট্রিং)
+	local originals = {} -- ডিফল্ট ID
+
+	local function apply()
+		local character = player.Character
+		local animate = character and character:FindFirstChild("Animate")
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if not (animate and humanoid and humanoid.RigType == Enum.HumanoidRigType.R15) then return end
+		animate.Disabled = true
+		for _, state in STATES do
+			local folder = animate:FindFirstChild(state)
+			if not folder then continue end
+			local index = 0
+			for _, anim in folder:GetChildren() do
+				if not anim:IsA("Animation") then continue end
+				index += 1
+				originals[anim] = originals[anim] or anim.AnimationId
+				local value = choice[state]
+				if type(value) == "number" then
+					local column = COLUMN[state] + (state == "idle" and index == 2 and 1 or 0)
+					anim.AnimationId = "rbxassetid://" .. PACKS[value][column]
+				elseif value then
+					anim.AnimationId = "rbxassetid://" .. value
+				else
+					anim.AnimationId = originals[anim]
+				end
+			end
+		end
+		local animator = humanoid:FindFirstChildOfClass("Animator")
+		if animator then
+			for _, track in animator:GetPlayingAnimationTracks() do track:Stop(0.1) end
+		end
+		animate.Disabled = false
+	end
+
+	local open = button("PACK", gui, UDim2.fromOffset(52, 52), UDim2.new(0, 72, 0.5, -26))
+	open.Name = "PackButton"
+	open.UICorner.CornerRadius = UDim.new(1, 0)
+	local window = make("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(300, 300), BackgroundColor3 = DARK, BackgroundTransparency = 0.3,
+		Active = true, Visible = false}, gui)
+	Instance.new("UIDragDetector", window)
+	window.Name = "PackWindow"
+	local rows = {}
+
+	local function label(state)
+		local value = choice[state]
+		rows[state].Text = state:upper() .. ": " .. (type(value) == "number" and PACKS[value][1] or value and "Custom" or "Default")
+	end
+
+	for i, state in STATES do
+		local y = 8 + (i - 1) * 36
+		rows[state] = button("", window, UDim2.new(1, -110, 0, 30), UDim2.fromOffset(8, y))
+		label(state)
+		rows[state].Activated:Connect(function() -- চাপলে পরের প্যাক
+			local n = type(choice[state]) == "number" and choice[state] or 0
+			choice[state] = n < #PACKS and n + 1 or nil
+			label(state)
+			apply()
+		end)
+		local box = make("TextBox", {PlaceholderText = "নিজের ID", Text = "", ClearTextOnFocus = false,
+			Size = UDim2.fromOffset(90, 30), Position = UDim2.new(1, -98, 0, y), BackgroundColor3 = CARD,
+			TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.Gotham, TextSize = 10}, window)
+		box.FocusLost:Connect(function()
+			local id = box.Text:match("^%d+$")
+			if not id then return end
+			choice[state] = id
+			label(state)
+			apply()
+		end)
+	end
+
+	local full, selected = button("পুরো প্যাক বাছুন", window, UDim2.new(1, -16, 0, 30), UDim2.fromOffset(8, 228)), 0
+	full.Activated:Connect(function()
+		selected = selected % #PACKS + 1
+		full.Text = "পুরো প্যাক: " .. PACKS[selected][1]
+		for _, state in STATES do choice[state] = selected label(state) end
+		apply()
+	end)
+
+	local reset = button("Reset / Default", window, UDim2.new(1, -16, 0, 30), UDim2.fromOffset(8, 264))
+	reset.Activated:Connect(function()
+		selected, full.Text = 0, "পুরো প্যাক বাছুন"
+		for _, state in STATES do choice[state] = nil label(state) end
+		apply()
+	end)
+
+	open.Activated:Connect(function() window.Visible = not window.Visible end)
+
+	player.CharacterAdded:Connect(function(character) -- রিসেটের পরও থাকবে
+		table.clear(originals)
+		character:WaitForChild("Animate", 10)
+		task.wait(1)
+		if next(choice) then apply() end
+	end)
+end
+
+-- 👑 MoneX Hub: সব কিছু এক আইকন, এক প্যানেলের ভেতর
+do
+	local dock = make("Frame", {Size = UDim2.new(1, -20, 0, 40), Position = UDim2.new(0, 10, 1, -46),
+		BackgroundTransparency = 1}, panel)
+	make("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5),
+		SortOrder = Enum.SortOrder.LayoutOrder}, dock)
+
+	for i, b in {stopBtn, packButton, gui.PackButton, mic} do
+		b.Parent = dock
+		b.LayoutOrder = i
+		b.Size = UDim2.new(0.25, -4, 1, 0)
+		b.TextSize = 13
+		b.UICorner.CornerRadius = UDim.new(0, 14)
+		b.UIStroke.Color = GOLD
+		b.UIStroke.Transparency = 0.45
+	end
+
+	-- একটাই আইকন
+	toggle.Text = "MX"
+	toggle.Font = Enum.Font.GothamBlack
+	toggle.TextSize = 18
+	toggle.TextColor3 = GOLD
+	toggle.Size = UDim2.fromOffset(56, 56)
+
+	-- সোনালি নাম
+	local title = header:FindFirstChildOfClass("TextLabel")
+	title.Text = "MoneX  HUB"
+	title.Font = Enum.Font.GothamBlack
+	make("UIGradient", {Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, GOLD),
+		ColorSequenceKeypoint.new(0.5, Color3.new(1, 1, 1)),
+		ColorSequenceKeypoint.new(1, GOLD),
+	})}, title)
+
+	-- প্যানেল বন্ধ করলে প্যাক উইন্ডোও বন্ধ
+	panel:GetPropertyChangedSignal("Visible"):Connect(function()
+		if not panel.Visible then gui.PackWindow.Visible = false end
+	end)
+	gui.PackWindow.ZIndex = 5
+end
