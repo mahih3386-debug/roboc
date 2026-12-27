@@ -1,0 +1,480 @@
+-- TeleportPanel : Dark Smoky Glass TP system (একটাই LocalScript)
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local BLUR_SIZE = 0          -- প্যানেল খোলা থাকলে ব্যাকগ্রাউন্ড ব্লার (0 = বন্ধ)
+local TP_DISTANCE = 4        -- প্লেয়ারের কত স্টাড পেছনে যাবেন
+local ICON_HEIGHT = 0.36     -- আইকনের উচ্চতা (0 = একদম উপরে, 0.5 = মাঝখানে)
+
+local me = Players.LocalPlayer
+local WHITE = Color3.new(1, 1, 1)
+local SMOKE = Color3.fromRGB(22, 24, 28)
+
+local function make(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in props do o[k] = v end
+	o.Parent = parent
+	return o
+end
+
+local function corner(o, r)
+	make("UICorner", {CornerRadius = r or UDim.new(1, 0)}, o)
+end
+
+-- কাচের ইফেক্ট: স্বচ্ছ স্মোক + গ্লস + সাদা বর্ডার
+local function glass(o, transparency, radius)
+	o.BackgroundColor3 = WHITE
+	o.BackgroundTransparency = transparency
+	o.BorderSizePixel = 0
+	corner(o, radius)
+	make("UIGradient", {Rotation = 70, Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(105, 110, 122)),
+		ColorSequenceKeypoint.new(0.35, Color3.fromRGB(34, 37, 43)),
+		ColorSequenceKeypoint.new(1, SMOKE),
+	})}, o)
+	local stroke = make("UIStroke", {Color = WHITE, Thickness = 1.2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, o)
+	make("UIGradient", {Rotation = 60, Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.35),
+		NumberSequenceKeypoint.new(0.5, 0.88),
+		NumberSequenceKeypoint.new(1, 0.6),
+	})}, stroke)
+end
+
+local function label(parent, text, size, font, props)
+	local l = make("TextLabel", {BackgroundTransparency = 1, Text = text, TextSize = size, Font = font,
+		TextColor3 = WHITE, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, parent)
+	for k, v in props do l[k] = v end
+	return l
+end
+
+local function shape(parent, x, y, w, h, rotation)
+	local f = make("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, x, 0.5, y),
+		Size = UDim2.fromOffset(w, h), Rotation = rotation or 0, BackgroundColor3 = WHITE, BorderSizePixel = 0}, parent)
+	corner(f)
+	return f
+end
+
+local function button(parent, props, transparency, radius)
+	local b = make("TextButton", {Text = "", AutoButtonColor = false}, parent)
+	for k, v in props do b[k] = v end
+	glass(b, transparency, radius)
+	local s = make("UIScale", {}, b)
+	local function to(v) TweenService:Create(s, TweenInfo.new(0.15), {Scale = v}):Play() end
+	b.MouseEnter:Connect(function() to(1.07) end)
+	b.MouseLeave:Connect(function() to(1) end)
+	b.MouseButton1Down:Connect(function() to(0.92) end)
+	b.MouseButton1Up:Connect(function() to(1) end)
+	return b
+end
+
+local gui = make("ScreenGui", {Name = "TeleportGui", ResetOnSpawn = false, DisplayOrder = 20,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, me:WaitForChild("PlayerGui"))
+
+---------------- ভাসমান আইকন ----------------
+local icon = button(gui, {Name = "Icon", AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(1, -34, ICON_HEIGHT, 0), Size = UDim2.fromOffset(42, 42)}, 0.3)
+-- লোকেশন পিন আইকন
+shape(icon, 0, 5, 8, 8, 45).UICorner.CornerRadius = UDim.new(0, 2)
+shape(icon, 0, -3, 16, 16)
+shape(icon, 0, -3, 6, 6).BackgroundColor3 = SMOKE
+
+---------------- প্যানেল ----------------
+local panel = make("Frame", {Name = "Panel", AnchorPoint = Vector2.new(0.5, 0.5), Visible = false,
+	Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.fromOffset(320, 390), Active = true}, gui)
+glass(panel, 0.28, UDim.new(0, 26))
+local panelScale = make("UIScale", {}, panel)
+
+local header = make("Frame", {Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1, Active = true}, panel)
+local title = label(header, "MoneX", 24, Enum.Font.GothamBlack, {Position = UDim2.fromOffset(22, 8), Size = UDim2.new(1, -90, 0, 26)})
+make("UIGradient", {Rotation = 90, Color = ColorSequence.new(WHITE, Color3.fromRGB(165, 180, 205))}, title)
+-- শিরোনামের নিচে হালকা কাচের দাগ
+local line = make("Frame", {Position = UDim2.new(0, 18, 1, -1), Size = UDim2.new(1, -36, 0, 1), BorderSizePixel = 0,
+	BackgroundColor3 = WHITE, BackgroundTransparency = 0.6}, header)
+make("UIGradient", {Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1),
+	NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1)})}, line)
+local subtitle = label(header, "Teleport", 12, Enum.Font.Gotham, {Position = UDim2.fromOffset(22, 34), Size = UDim2.new(1, -90, 0, 14), TextTransparency = 0.5})
+
+local close = button(header, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 2), Size = UDim2.fromOffset(34, 34)}, 0.35)
+shape(close, 0, 0, 14, 2, 45)
+shape(close, 0, 0, 14, 2, -45)
+
+local function tabButton(text, xScale, xOffset)
+	local b = button(panel, {Position = UDim2.new(xScale, xOffset, 0, 64), Size = UDim2.new(1/3, -13, 0, 34)}, 0.5)
+	label(b, text, 14, Enum.Font.GothamMedium, {Name = "Title", Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center})
+	return b
+end
+local allTab = tabButton("All", 0, 14)
+local friendTab = tabButton("Friends", 1/3, 7)
+local favTab = tabButton("Favorite", 2/3, -1)
+
+local list = make("ScrollingFrame", {Position = UDim2.fromOffset(12, 108), Size = UDim2.new(1, -24, 1, -142),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = WHITE,
+	ScrollBarImageTransparency = 0.5, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollingDirection = Enum.ScrollingDirection.Y}, panel)
+make("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+make("UIPadding", {PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 3), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 8)}, list)
+
+local empty = label(panel, "", 14, Enum.Font.Gotham, {Position = UDim2.fromOffset(12, 108), Size = UDim2.new(1, -24, 1, -142),
+	TextXAlignment = Enum.TextXAlignment.Center, TextTransparency = 0.35})
+local status = label(panel, "", 12, Enum.Font.GothamMedium, {AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -10),
+	Size = UDim2.new(1, -24, 0, 18), TextXAlignment = Enum.TextXAlignment.Center, TextTransparency = 0.2})
+
+---------------- টেলিপোর্ট ----------------
+local function teleport(target)
+	local char = me.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local other = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+	if not (hum and root and hum.Health > 0) then status.Text = "You are not ready yet" return end
+	if not other then status.Text = target.DisplayName .. " is not available right now" return end
+	if hum.SeatPart then
+		hum.Sit = false
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		task.wait(0.15)
+	end
+	local goal = (other.CFrame * CFrame.new(0, 0.5, TP_DISTANCE)).Position
+	char:PivotTo(CFrame.lookAt(goal, Vector3.new(other.Position.X, goal.Y, other.Position.Z)))
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	status.Text = "Teleported to " .. target.DisplayName
+end
+
+---------------- লিস্ট ----------------
+---------------- ভিউ (স্পেক্টেট) ----------------
+local RunService = game:GetService("RunService")
+local viewing = nil
+local eyes = {} -- player -> চোখ আইকনের বর্ডার
+
+local stopView
+local stopButton = button(gui, {Name = "StopView", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -110),
+	Size = UDim2.fromOffset(200, 40), Visible = false}, 0.2)
+local stopText = label(stopButton, "", 13, Enum.Font.GothamBold, {Position = UDim2.fromOffset(10, 0),
+	Size = UDim2.new(1, -20, 1, 0), TextXAlignment = Enum.TextXAlignment.Center})
+
+local function paintEyes()
+	for player, stroke in eyes do
+		stroke.Color = player == viewing and Color3.fromRGB(90, 190, 255) or WHITE
+	end
+end
+
+local function humanoidOf(player)
+	return player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+end
+
+function stopView()
+	if not viewing then return end
+	viewing = nil
+	stopButton.Visible = false
+	status.Text = ""
+	workspace.CurrentCamera.CameraSubject = humanoidOf(me)
+	paintEyes()
+end
+
+local function toggleView(player)
+	if viewing == player then stopView() return end
+	if not humanoidOf(player) then status.Text = player.DisplayName .. " is not available right now" return end
+	viewing = player
+	stopText.Text = "Stop viewing " .. player.DisplayName
+	stopButton.Visible = true
+	status.Text = "Viewing " .. player.DisplayName
+	paintEyes()
+end
+
+-- টার্গেট রিস্পন করলেও ক্যামেরা তার সাথেই থাকবে
+RunService.RenderStepped:Connect(function()
+	local hum = viewing and humanoidOf(viewing)
+	if hum and workspace.CurrentCamera.CameraSubject ~= hum then
+		workspace.CurrentCamera.CameraSubject = hum
+	end
+end)
+stopButton.Activated:Connect(stopView)
+
+---------------- ক্যারি (কাঁধে বসা) ----------------
+local carrying, carryTrack = nil, nil
+local saved = {} -- part -> {CanCollide, Massless}
+
+local downButton = button(gui, {Name = "GetDown", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -158),
+	Size = UDim2.fromOffset(200, 40), Visible = false}, 0.2)
+label(downButton, "Get down", 13, Enum.Font.GothamBold, {Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center})
+
+-- কোড দিয়ে বানানো বসার ভঙ্গি (R15), ডিগ্রিতে {X, Y, Z}
+local POSE = {
+	RightHip = {95, 0, 16}, LeftHip = {95, 0, -16},
+	RightKnee = {-85, 0, 0}, LeftKnee = {-85, 0, 0},
+	RightShoulder = {55, 0, -8}, LeftShoulder = {55, 0, 8},
+	RightElbow = {35, 0, 0}, LeftElbow = {35, 0, 0},
+	Waist = {-6, 0, 0},
+}
+
+local function stopCarry()
+	if not carrying then return end
+	local target = carrying
+	carrying = nil
+	downButton.Visible = false
+	status.Text = ""
+	if carryTrack then carryTrack:Stop(0.2) carryTrack = nil end
+	for part, old in saved do
+		part.CanCollide, part.Massless = old[1], old[2]
+	end
+	table.clear(saved)
+	local char = me.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	hum.PlatformStand = false
+	local other = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+	if other and hum.Health > 0 then
+		char:PivotTo(other.CFrame * CFrame.new(0, 1, TP_DISTANCE))
+	end
+	hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+end
+
+local function toggleCarry(target)
+	if carrying == target then stopCarry() return end
+	stopCarry()
+	stopView()
+	local char = me.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (hum and hum.Health > 0 and target.Character and target.Character:FindFirstChild("Head")) then
+		status.Text = target.DisplayName .. " is not available right now"
+		return
+	end
+	hum.Sit = false
+	hum.PlatformStand = true
+	-- অন্যরাও যেন বসা অবস্থায় দেখে, Roblox-এর নিজের sit animation চালানো হয়
+	local animate = char:FindFirstChild("Animate")
+	local sit = animate and animate:FindFirstChild("sit")
+	local animation = sit and sit:FindFirstChildOfClass("Animation")
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if animation and animator then
+		carryTrack = animator:LoadAnimation(animation)
+		carryTrack.Priority = Enum.AnimationPriority.Action
+		carryTrack:Play(0.2)
+	end
+	carrying = target
+	downButton.Visible = true
+	status.Text = "Riding on " .. target.DisplayName
+end
+
+RunService.PreSimulation:Connect(function()
+	if not carrying then return end
+	local char = me.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local tChar = carrying.Character
+	local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+	local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
+	local head = tChar and tChar:FindFirstChild("Head")
+	if not (root and hum and hum.Health > 0 and tRoot and head and tHum and tHum.Health > 0) then
+		stopCarry()
+		return
+	end
+	for _, part in char:GetDescendants() do
+		if part:IsA("BasePart") then
+			saved[part] = saved[part] or {part.CanCollide, part.Massless}
+			part.CanCollide, part.Massless = false, true
+		end
+	end
+	local shoulderY = tRoot.CFrame:PointToObjectSpace(head.Position).Y - head.Size.Y / 2
+	root.CFrame = tRoot.CFrame * CFrame.new(0, shoulderY + 0.9, 0.65)
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	if hum.RigType == Enum.HumanoidRigType.R15 then
+		local sway = math.sin(os.clock() * 2.5) * 3
+		for _, joint in char:GetDescendants() do
+			local p = POSE[joint.Name]
+			if p and (joint:IsA("Motor6D") or joint:IsA("AnimationConstraint")) then
+				local extra = (joint.Name == "Waist" or string.find(joint.Name, "Knee")) and sway or 0
+				joint.Transform = CFrame.Angles(math.rad(p[1] + extra), math.rad(p[2]), math.rad(p[3]))
+			end
+		end
+	end
+end)
+downButton.Activated:Connect(stopCarry)
+UIS.JumpRequest:Connect(stopCarry)
+me.CharacterAdded:Connect(stopCarry)
+
+---------------- হাইলাইট ----------------
+local highlights = {} -- player -> Highlight (শুধু নিজের স্ক্রিনে)
+local HL_COLOR = Color3.fromRGB(255, 210, 70)
+
+local function setHighlight(player, on)
+	if highlights[player] then highlights[player]:Destroy() end
+	highlights[player] = on and make("Highlight", {Name = "MoneXHighlight", FillColor = HL_COLOR, FillTransparency = 0.55,
+		OutlineColor = HL_COLOR, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+		Adornee = player.Character}, workspace) or nil
+end
+
+-- respawn করলেও হাইলাইট থাকবে
+RunService.Heartbeat:Connect(function()
+	for player, highlight in highlights do
+		if highlight.Adornee ~= player.Character then highlight.Adornee = player.Character end
+	end
+end)
+
+local friends = {}
+local mode = "all"
+local favorites = {} -- UserId অনুযায়ী, গেমে থাকা পর্যন্ত মনে থাকবে
+local rows = {}
+
+local function refresh()
+	local shown = 0
+	for player, row in rows do
+		row.Visible = mode == "all" or (mode == "friends" and friends[player] == true)
+			or (mode == "fav" and favorites[player.UserId] == true)
+		if row.Visible then shown += 1 end
+	end
+	local emptyText = {all = "No other players yet", friends = "No friends in this server", fav = "No favorites yet. Tap a star."}
+	empty.Text = shown > 0 and "" or emptyText[mode]
+	subtitle.Text = "Teleport  •  " .. #Players:GetPlayers() .. " online"
+	for name, tab in {all = allTab, friends = friendTab, fav = favTab} do
+		tab.BackgroundTransparency = mode == name and 0.1 or 0.65
+		tab.Title.TextTransparency = mode == name and 0 or 0.45
+	end
+end
+
+local function addPlayer(player)
+	if player == me or rows[player] then return end
+	local row = make("Frame", {Name = player.Name, Size = UDim2.new(1, 0, 0, 100)}, list)
+	glass(row, 0.5, UDim.new(0, 18))
+	rows[player] = row
+	local photo = make("ImageLabel", {Position = UDim2.fromOffset(8, 8), Size = UDim2.fromOffset(42, 42), BackgroundColor3 = WHITE,
+		BackgroundTransparency = 0.85, Image = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=150&h=150"}, row)
+	corner(photo)
+	label(row, player.DisplayName, 14, Enum.Font.GothamMedium, {Position = UDim2.fromOffset(60, 11), Size = UDim2.new(1, -70, 0, 19)})
+	label(row, "@" .. player.Name, 11, Enum.Font.Gotham, {Position = UDim2.fromOffset(60, 31), Size = UDim2.new(1, -70, 0, 15), TextTransparency = 0.45})
+	local tp = button(row, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -9, 1, -25), Size = UDim2.fromOffset(40, 40)}, 0.15)
+	label(tp, "TP", 13, Enum.Font.GothamBold, {Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center})
+	tp.Activated:Connect(function() stopCarry() stopView() teleport(player) end)
+	local carry = button(row, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -143, 1, -25), Size = UDim2.fromOffset(38, 38)}, 0.35)
+	shape(carry, 0, -8, 7, 7)
+	shape(carry, 0, 0, 9, 8)
+	shape(carry, 0, 8, 19, 3)
+	carry.Activated:Connect(function() toggleCarry(player) end)
+	local bring = button(row, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -231, 1, -25), Size = UDim2.fromOffset(38, 38),
+		Visible = me:GetAttribute("MoneXAdmin") == true}, 0.35)
+	label(bring, "Bring", 10, Enum.Font.GothamBold, {Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center})
+	me:GetAttributeChangedSignal("MoneXAdmin"):Connect(function()
+		bring.Visible = me:GetAttribute("MoneXAdmin") == true
+	end)
+	bring.Activated:Connect(function()
+		local remote = game:GetService("ReplicatedStorage"):FindFirstChild("MoneXBring")
+		if not remote then return end
+		stopCarry()
+		stopView()
+		remote:FireServer(player)
+		status.Text = "Bringing " .. player.DisplayName
+	end)
+	local glow = button(row, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -187, 1, -25), Size = UDim2.fromOffset(38, 38)}, 0.35)
+	local rays = {shape(glow, 0, 0, 3, 18), shape(glow, 0, 0, 18, 3), shape(glow, 0, 0, 2, 11, 45), shape(glow, 0, 0, 2, 11, -45)}
+	local function paintGlow()
+		for _, ray in rays do ray.BackgroundColor3 = highlights[player] and HL_COLOR or WHITE end
+	end
+	paintGlow()
+	glow.Activated:Connect(function()
+		setHighlight(player, not highlights[player])
+		paintGlow()
+	end)
+	local view = button(row, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -99, 1, -25), Size = UDim2.fromOffset(38, 38)}, 0.35)
+	local eye = shape(view, 0, 0, 20, 13)
+	eye.BackgroundTransparency = 1
+	eyes[player] = make("UIStroke", {Color = WHITE, Thickness = 1.5}, eye)
+	shape(view, 0, 0, 6, 6)
+	view.Activated:Connect(function() toggleView(player) end)
+	local star = button(row, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -55, 1, -25), Size = UDim2.fromOffset(38, 38)}, 0.35)
+	local starText = label(star, favorites[player.UserId] and "★" or "☆", 22, Enum.Font.GothamMedium, {Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center})
+	star.Activated:Connect(function()
+		favorites[player.UserId] = not favorites[player.UserId] or nil
+		starText.Text = favorites[player.UserId] and "★" or "☆"
+		refresh()
+	end)
+	refresh()
+	task.spawn(function()
+		local ok, result = pcall(me.IsFriendsWithAsync, me, player.UserId)
+		if ok and rows[player] then
+			friends[player] = result
+			row.LayoutOrder = result and 0 or 1
+			refresh()
+		end
+	end)
+end
+
+Players.PlayerAdded:Connect(addPlayer)
+Players.PlayerRemoving:Connect(function(player)
+	if rows[player] then rows[player]:Destroy() end
+	rows[player] = nil
+	friends[player] = nil
+	if viewing == player then stopView() end
+	if carrying == player then stopCarry() end
+	setHighlight(player, false)
+	eyes[player] = nil
+	refresh()
+end)
+for _, player in Players:GetPlayers() do addPlayer(player) end
+refresh()
+
+allTab.Activated:Connect(function() mode = "all" refresh() end)
+friendTab.Activated:Connect(function() mode = "friends" refresh() end)
+favTab.Activated:Connect(function() mode = "fav" refresh() end)
+
+---------------- ড্র্যাগ ----------------
+local function draggable(handle, target)
+	local state = {moved = false}
+	local dragInput, startInput, startPos
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput, startInput, startPos = input, input.Position, target.Position
+			state.moved = false
+		end
+	end)
+	UIS.InputChanged:Connect(function(input)
+		if not dragInput then return end
+		local mouse = dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement
+		if not (mouse or input == dragInput) then return end
+		-- মাউস বাটন ছাড়া থাকলে টানা বন্ধ (প্যানেল যেন নিজে থেকে না সরে)
+		if mouse and not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+			dragInput = nil
+			return
+		end
+		local delta = input.Position - startInput
+		if delta.Magnitude > 7 then state.moved = true end
+		if not state.moved then return end
+		local screen = gui.AbsoluteSize
+		local half = target.AbsoluteSize / 2
+		local x = startPos.X.Scale * screen.X + startPos.X.Offset + delta.X
+		local y = startPos.Y.Scale * screen.Y + startPos.Y.Offset + delta.Y
+		target.Position = UDim2.fromOffset(
+			math.clamp(x, half.X, math.max(half.X, screen.X - half.X)),
+			math.clamp(y, half.Y, math.max(half.Y, screen.Y - half.Y)))
+	end)
+	UIS.InputEnded:Connect(function(input)
+		if input == dragInput or (dragInput and input.UserInputType == Enum.UserInputType.MouseButton1) then
+			dragInput = nil
+		end
+	end)
+	return state
+end
+local iconDrag = draggable(icon, icon)
+draggable(header, panel)
+
+---------------- খোলা / বন্ধ ----------------
+local blur = make("BlurEffect", {Name = "TeleportBlur", Size = 0}, workspace.CurrentCamera)
+
+local function setOpen(open)
+	local screen = gui.AbsoluteSize
+	local scale = math.min(0.8, (screen.Y - 20) / 390, (screen.X - 20) / 320) -- 0.8 = প্যানেলের সাইজ
+	panel.Visible = open
+	status.Text = ""
+	blur.Parent = workspace.CurrentCamera
+	TweenService:Create(blur, TweenInfo.new(0.25), {Size = open and BLUR_SIZE or 0}):Play()
+	if open then
+		panelScale.Scale = scale * 0.9
+		TweenService:Create(panelScale, TweenInfo.new(0.25, Enum.EasingStyle.Back), {Scale = scale}):Play()
+	end
+end
+
+icon.Activated:Connect(function()
+	if not iconDrag.moved then setOpen(not panel.Visible) end
+	iconDrag.moved = false
+end)
+close.Activated:Connect(function() setOpen(false) end)
